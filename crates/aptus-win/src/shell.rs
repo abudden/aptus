@@ -5,7 +5,7 @@ use aptus_core::location::Location;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
-use windows::core::PCWSTR;
+use windows::core::{Interface, Result, PCWSTR};
 use windows::Win32::Foundation::{FILETIME, NO_ERROR, SYSTEMTIME};
 use windows::Win32::Globalization::{
     GetDateFormatEx, GetTimeFormatEx, DATE_SHORTDATE, TIME_NOSECONDS,
@@ -17,12 +17,12 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Time::FileTimeToSystemTime;
-use windows::Win32::UI::Controls::HIMAGELIST;
+use windows::Win32::UI::Controls::{IImageList, HIMAGELIST};
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
-    FOLDERID_Videos, SHGetFileInfoW, SHGetKnownFolderPath, SHQueryRecycleBinW, KF_FLAG_DONT_VERIFY,
-    SHFILEINFOW, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES,
-    SHQUERYRBINFO,
+    FOLDERID_Videos, SHGetFileInfoW, SHGetImageList, SHGetKnownFolderPath, SHQueryRecycleBinW,
+    KF_FLAG_DONT_VERIFY, SHFILEINFOW, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_TYPENAME,
+    SHGFI_USEFILEATTRIBUTES, SHIL_EXTRALARGE, SHQUERYRBINFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
 
@@ -72,6 +72,16 @@ impl TypeCache {
     /// The icon list shared by all programs, which must not be destroyed.
     pub fn image_list() -> HIMAGELIST {
         look_up(true, "").1
+    }
+
+    /// The same icons at a larger size, in the same positions.
+    pub fn large_image_list() -> HIMAGELIST {
+        // SAFETY: the list belongs to Windows and lasts as long as Aptus.  Its
+        // interface pointer and its handle are documented to be the same.
+        unsafe {
+            let list: Result<IImageList> = SHGetImageList(SHIL_EXTRALARGE as i32);
+            list.map_or(HIMAGELIST::default(), |list| HIMAGELIST(list.into_raw() as isize))
+        }
     }
 }
 

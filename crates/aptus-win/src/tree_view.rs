@@ -127,9 +127,6 @@ impl App {
                 self.scroll_tree_to(control, new_top);
             }
         }
-        if tree.is_seeking.get() {
-            self.seek_current(index);
-        }
         // SAFETY: the control is ours.
         let _ = unsafe { InvalidateRect(Some(control), None, false) };
     }
@@ -143,9 +140,13 @@ impl App {
         send(control, LVM_SCROLL, 0, ((row as isize) - top) * height);
     }
 
-    /// Brings the current folder into view, once its row exists.
-    fn seek_current(&self, index: usize) {
+    /// Brings the current folder into view, once its row exists.  The control
+    /// must already have its size.
+    pub fn seek_current(&self, index: usize) {
         let tree = &self.sides[index].tree;
+        if !tree.is_seeking.get() {
+            return;
+        }
         let control = tree.control.get();
         let matches: Vec<usize> = {
             let (rows, current) = (tree.rows.borrow(), tree.current.borrow());

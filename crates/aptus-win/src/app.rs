@@ -11,7 +11,7 @@ use aptus_core::helper_protocol::Request;
 use aptus_core::i18n::{Text, Translations};
 use aptus_core::listings::{Failure, Listings};
 use aptus_core::location::Location;
-use aptus_core::session::{Session, Step, Tab};
+use aptus_core::session::{Session, Step, Tab, View};
 use aptus_core::state::{Layout, State, WindowPlacement};
 use aptus_core::tree::NodeState;
 use aptus_core::windows_path;
@@ -82,6 +82,9 @@ pub struct CommandState {
     pub is_enabled: bool,
     pub is_checked: bool,
 }
+
+/// The space for each file when shown as large icons, on a standard screen.
+pub const ICON_CELL: (i32, i32) = (104, 92);
 
 pub struct App {
     pub window: Cell<HWND>,
@@ -359,11 +362,13 @@ impl App {
     }
 
     unsafe fn create_list(&self, index: usize) -> Result<HWND> {
-        let style = LVS_REPORT | LVS_OWNERDATA | LVS_SHAREIMAGELISTS | LVS_SHOWSELALWAYS;
+        let style =
+            LVS_REPORT | LVS_OWNERDATA | LVS_SHAREIMAGELISTS | LVS_SHOWSELALWAYS | LVS_AUTOARRANGE;
         let list = self.create_child(w!("SysListView32"), style)?;
         let extended = (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP) as usize;
         send(list, LVM_SETEXTENDEDLISTVIEWSTYLE, extended, extended as isize);
         send(list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, TypeCache::image_list().0);
+        send(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, TypeCache::large_image_list().0);
         // Ask whether a file has been cut whenever its row is drawn.
         send(list, LVM_SETCALLBACKMASK, LVIS_CUT.0 as usize, 0);
         let _ = SetWindowSubclass(list, Some(list_procedure), 1, index);
@@ -439,12 +444,17 @@ impl App {
             send(side.list.get(), WM_SETFONT, fonts.regular.0 as usize, 1);
             send(side.tree.control.get(), WM_SETFONT, fonts.regular.0 as usize, 1);
         }
+        for side in &self.sides {
+            let (width, height) = (self.scale(ICON_CELL.0), self.scale(ICON_CELL.1));
+            let spacing = ((height << 16) | width) as isize;
+            send(side.list.get(), LVM_SETICONSPACING, 0, spacing);
+        }
         drop(old_fonts);
         self.arrange();
     }
 
-    /// One side of the area below the tabs.
-    pub fn side_area(&self, side: usize) -> RECT {
+    /// One half of the area below the tabs, or all of it if there is no split.
+    fn half_area(&self, side: usize) -> RECT {
         let content = self.areas().content;
         if !self.session.borrow().tab().is_split() {
             return content;
@@ -455,6 +465,21 @@ impl App {
         } else {
             RECT { left: middle + self.scale(1), ..content }
         }
+    }
+
+    /// Where a side's path is shown.  Only a split tab needs this, as otherwise
+    /// the address box shows it.
+    pub fn heading_area(&self, side: usize) -> Option<RECT> {
+        const HEIGHT: i32 = 22;
+        let area = self.half_area(side);
+        let is_split = self.session.borrow().tab().is_split();
+        is_split.then(|| RECT { bottom: area.top + self.scale(HEIGHT), ..area })
+    }
+
+    /// The tree and list of one side.
+    pub fn side_area(&self, side: usize) -> RECT {
+        let area = self.half_area(side);
+        RECT { top: self.heading_area(side).map_or(area.top, |heading| heading.bottom), ..area }
     }
 
     /// Where one side's list of files goes.
@@ -517,7 +542,12 @@ impl App {
             let is_shown = self
                 .location_of(index)
                 .is_some_and(|location| self.failure_of(&location).is_none());
-            place(side.list.get(), self.list_area(index), is_shown);
+            let area = self.list_area(index);
+            place(side.list.get(), area, is_shown);
+            let width = area.right - area.left;
+            if side.width.replace(width) != width {
+                self.fit_columns(index);
+            }
             let has_pane = self.location_of(index).is_some();
             let tree_area = self.tree_area(index).filter(|_| has_pane);
             place(side.tree.control.get(), tree_area.unwrap_or_default(), tree_area.is_some());
@@ -589,6 +619,11 @@ impl App {
         }
         self.watch_visible_folders();
         self.arrange();
+        if tab.tree_visible {
+            for index in 0..tab.panes.len() {
+                self.seek_current(index);
+            }
+        }
         self.select_awaited();
     }
 
@@ -1056,9 +1091,15 @@ impl App {
             Command::NewFolder | Command::NewTextFile | Command::NewShortcut => {
                 pane.location.as_path().is_some()
             }
+            Command::OtherSide => tab.is_split(),
+            // Windows can only show headings between rows of details.
+            Command::GroupByType => pane.view == View::Details,
             _ => true,
         };
         let is_checked = match command {
+            Command::SplitView => tab.is_split(),
+            Command::ViewDetails => pane.view == View::Details,
+            Command::ViewLargeIcons => pane.view == View::LargeIcons,
             Command::ShowTree => tab.tree_visible,
             Command::ShowHidden => layout.show_hidden,
             Command::DarkMode => layout.dark,
@@ -1080,6 +1121,10 @@ impl App {
 
     fn group_by(&self, grouping: Grouping) {
         self.change(|session| session.tab_mut().pane_mut().grouping = grouping);
+    }
+
+    fn view_as(&self, view: View) {
+        self.change(|session| session.tab_mut().pane_mut().view = view);
     }
 
     /// Does what the user asked for.
@@ -1147,6 +1192,14 @@ impl App {
             Command::NewFolder => self.create_item(true),
             Command::NewTextFile => self.create_item(false),
             Command::SelectAll => self.select_all(),
+            Command::SplitView => self.change(|session| session.tab_mut().toggle_split()),
+            Command::OtherSide => {
+                let count = self.session.borrow().tab().panes.len();
+                self.activate_side((self.active_side() + 1) % count);
+                self.focus_list();
+            }
+            Command::ViewDetails => self.view_as(View::Details),
+            Command::ViewLargeIcons => self.view_as(View::LargeIcons),
             Command::ShowTree => self.change(|session| {
                 let tab = session.tab_mut();
                 tab.tree_visible = !tab.tree_visible;

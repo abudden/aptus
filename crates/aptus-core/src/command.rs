@@ -50,6 +50,10 @@ define_commands! {
     NewFolder => "new-folder", ["Ctrl+Shift+N"];
     NewTextFile => "new-text-file", ["Ctrl+N"];
     SelectAll => "select-all", ["Ctrl+A"];
+    SplitView => "split-view", ["F8"];
+    OtherSide => "other-side", ["F6"];
+    ViewDetails => "view-details", [];
+    ViewLargeIcons => "view-large-icons", [];
     ShowTree => "show-tree", ["F9"];
     ShowHidden => "show-hidden", ["Ctrl+H"];
     DarkMode => "dark-mode", [];
