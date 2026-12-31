@@ -93,6 +93,22 @@ pub fn handle(app: &App, message: &MSG) -> bool {
                 app.focus_list();
                 return true;
             }
+            let is_filter = message.hwnd == app.filter.get();
+            if is_filter && is_plain {
+                match VIRTUAL_KEY(code) {
+                    VK_ESCAPE => {
+                        app.clear_filter();
+                        app.focus_list();
+                        return true;
+                    }
+                    // Move on to the files, keeping the filter.
+                    VK_RETURN | VK_DOWN | VK_TAB => {
+                        app.focus_list();
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
             if is_edit && ((code == VK_RETURN.0) || (code == VK_ESCAPE.0)) {
                 app.finish_editing(code == VK_RETURN.0);
                 return true;
@@ -102,7 +118,7 @@ pub fn handle(app: &App, message: &MSG) -> bool {
                     return true;
                 }
             }
-            match command_for(code, is_address || is_edit) {
+            match command_for(code, is_address || is_filter || is_edit) {
                 Some(command) => {
                     app.alt_was_used.set(is_down(VK_MENU));
                     match app.tree_side_of(message.hwnd) {

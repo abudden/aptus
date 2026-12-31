@@ -93,6 +93,8 @@ pub struct App {
     pub window: Cell<HWND>,
     /// The box showing the current path.
     pub address: Cell<HWND>,
+    /// The box for showing only some of the files.
+    pub filter: Cell<HWND>,
     /// The box for typing a new name, which exists only while in use.
     pub edit: Cell<HWND>,
     pub sides: [Side; 2],
@@ -215,6 +217,7 @@ impl App {
         App {
             window: Cell::default(),
             address: Cell::default(),
+            filter: Cell::default(),
             edit: Cell::default(),
             sides: Default::default(),
             chrome: Chrome::default(),
@@ -340,6 +343,10 @@ impl App {
         )?;
         self.window.set(window);
         self.address.set(self.create_child(w!("EDIT"), ES_AUTOHSCROLL as u32)?);
+        self.filter.set(self.create_child(w!("EDIT"), ES_AUTOHSCROLL as u32)?);
+        // Show what the box is for while it is empty and not in use.
+        let hint = wide(self.translations.get(Text::FilterHint));
+        send(self.filter.get(), EM_SETCUEBANNER, 0, hint.as_ptr() as isize);
         for (index, side) in self.sides.iter().enumerate() {
             side.tree.control.set(self.create_tree(index)?);
             side.list.set(self.create_list(index)?);
@@ -451,6 +458,7 @@ impl App {
         // Keep the old fonts alive until every control has the new ones.
         let old_fonts = self.fonts.replace(fonts.clone());
         send(self.address.get(), WM_SETFONT, fonts.regular.0 as usize, 1);
+        send(self.filter.get(), WM_SETFONT, fonts.regular.0 as usize, 1);
         for side in &self.sides {
             send(side.list.get(), WM_SETFONT, fonts.regular.0 as usize, 1);
             send(side.tree.control.get(), WM_SETFONT, fonts.regular.0 as usize, 1);
@@ -563,15 +571,21 @@ impl App {
                 let _ = ShowWindow(control, if is_visible { SW_SHOWNA } else { SW_HIDE });
             }
         };
-        let mut address = self.address_area();
         // The text sits at the top of an edit control, so make it only as tall
         // as one line and centre that.
-        let line = self.scale(17);
-        address.left += self.scale(8);
-        address.right -= self.scale(6);
-        address.top += (address.bottom - address.top - line) / 2;
-        address.bottom = address.top + line;
-        place(self.address.get(), address, true);
+        let inner = |area: RECT, right_margin: i32| {
+            let line = self.scale(17);
+            let top = area.top + ((area.bottom - area.top - line) / 2);
+            RECT {
+                left: area.left + self.scale(8),
+                right: area.right - self.scale(right_margin),
+                top,
+                bottom: top + line,
+            }
+        };
+        place(self.address.get(), inner(self.address_area(), 6), true);
+        // Leave room for the button that clears it.
+        place(self.filter.get(), inner(self.filter_area(), 22), true);
 
         for (index, side) in self.sides.iter().enumerate() {
             let is_shown = self
@@ -647,6 +661,7 @@ impl App {
         // SAFETY: the window is ours and the text is live.
         let _ = unsafe { SetWindowTextW(self.window.get(), pointer(&title)) };
         self.show_address();
+        self.show_filter();
     }
 
     /// Shows what has been read so far, without reading anything.
@@ -675,6 +690,32 @@ impl App {
         send(self.address.get(), WM_SETTEXT, 0, text.as_ptr() as isize);
     }
 
+    /// Puts the active side's filter into its box.
+    fn show_filter(&self) {
+        let text = self.session.borrow().tab().pane().filter.clone();
+        // Setting the same text would needlessly move the caret.
+        if win::text_of_control(self.filter.get()) != text {
+            let text = wide(&text);
+            send(self.filter.get(), WM_SETTEXT, 0, text.as_ptr() as isize);
+        }
+    }
+
+    /// Shows only the files whose names contain the text in the filter box.
+    fn filter_was_typed(&self) {
+        let text = win::text_of_control(self.filter.get());
+        let is_new = self.session.borrow().tab().pane().filter != text;
+        if is_new {
+            self.remember();
+            self.session.borrow_mut().tab_mut().pane_mut().filter = text;
+            self.show_known();
+        }
+    }
+
+    pub fn clear_filter(&self) {
+        send(self.filter.get(), WM_SETTEXT, 0, w!("").0 as isize);
+        self.filter_was_typed();
+    }
+
     pub fn focus_list(&self) {
         // SAFETY: the control is ours.
         let _ = unsafe { SetFocus(Some(self.sides[self.active_side()].list.get())) };
@@ -695,6 +736,7 @@ impl App {
             tab.active_pane = index;
         }
         self.show_address();
+        self.show_filter();
         self.repaint_chrome();
         self.save_soon();
     }
@@ -1222,6 +1264,11 @@ impl App {
                 let _ = unsafe { SetFocus(Some(self.address.get())) };
                 send(self.address.get(), EM_SETSEL, 0, -1);
             }
+            Command::Filter => {
+                // SAFETY: the control is ours.
+                let _ = unsafe { SetFocus(Some(self.filter.get())) };
+                send(self.filter.get(), EM_SETSEL, 0, -1);
+            }
             Command::Undo => self.undo(),
             Command::Cut | Command::Copy => {
                 let is_cut = command == Command::Cut;
@@ -1548,6 +1595,13 @@ unsafe extern "system" fn window_procedure(
             let notification = ((wparam.0 >> 16) & 0xFFFF) as u32;
             if (notification == EN_KILLFOCUS) && (source == app.edit.get()) {
                 app.leave_edit();
+            }
+            // Text that was typed but not used would look like the current path.
+            if (notification == EN_KILLFOCUS) && (source == app.address.get()) {
+                app.show_address();
+            }
+            if (notification == EN_CHANGE) && (source == app.filter.get()) {
+                app.filter_was_typed();
             }
         }
         WM_MEASUREITEM => {

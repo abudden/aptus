@@ -40,6 +40,7 @@ define_commands! {
     Up => "up", ["Alt+Up"];
     Refresh => "refresh", ["F5"];
     EditAddress => "edit-address", ["Alt+D", "Ctrl+E"];
+    Filter => "filter", ["Ctrl+F"];
     Undo => "undo", ["Ctrl+Z"];
     Cut => "cut", ["Ctrl+X"];
     Copy => "copy", ["Ctrl+C"];
