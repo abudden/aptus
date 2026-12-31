@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::time::SystemTime;
 
 /// One file or folder.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Entry {
     /// The full name, always including any extension.
     pub name: String,

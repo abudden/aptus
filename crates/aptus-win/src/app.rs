@@ -1,175 +1,145 @@
-//! The main window of the prototype.
+//! The main window: its state, commands and messages.
 //!
 //! Windows calls the window procedure again while it is still handling an
 //! earlier message (for example, changing the number of rows asks for their
 //! text).  So the state is held in separate cells, each borrowed only briefly
 //! and never across a call that could send a message.
 
-use aptus_core::file_list::{
-    synthetic_entries, Arrangement, Direction, Entry, FileList, GroupKind, Grouping, Row,
-};
-use aptus_core::helper_protocol::{Event, Request};
+use aptus_core::command::Command;
+use aptus_core::file_list::{Entry, Grouping, SortKey};
+use aptus_core::helper_protocol::Request;
 use aptus_core::i18n::{Text, Translations};
-use aptus_core::{format, timing, windows_path};
+use aptus_core::listings::{Failure, Listings};
+use aptus_core::location::Location;
+use aptus_core::session::{Session, Step, Tab};
+use aptus_core::state::{Layout, State, WindowPlacement};
+use aptus_core::windows_path;
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
-use windows::core::{w, Result, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::core::{w, Result, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_RETURN, VK_UP};
-use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Shell::SetWindowSubclass;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::diagnose::{self, is_skipped, step, Part};
-use crate::files::{self, TypeCache};
-use crate::helper_client::{Helper, HelperMessage};
+use crate::chrome::Chrome;
+use crate::helper_client::HelperState;
+use crate::io::{self, Io, Job, Reply};
+use crate::list::{list_procedure, Side, COLUMNS};
+use crate::popup::Menus;
+use crate::shell::{Drive, DriveKind, TypeCache};
 use crate::theme::{self, Fonts, Theme};
-use crate::timing_log::TimingLog;
-use crate::win::{self, draw_text, pointer, receive, send, wide, Mailbox, HANDLED};
+use crate::win::{self, pointer, receive, send, wide, Mailbox, HANDLED};
+use crate::{clipboard, keyboard, log};
 
-// Messages from background threads.
-const WM_FOLDER_READ: u32 = WM_APP + 1;
-const WM_HELPER_EVENT: u32 = WM_APP + 2;
-const WM_MEASURED: u32 = WM_APP + 3;
+const WM_IO_REPLY: u32 = WM_APP + 1;
+pub const WM_HELPER_EVENT: u32 = WM_APP + 2;
 /// Moves the selection off a heading, once the list has finished changing it.
-const WM_SKIP_HEADING: u32 = WM_APP + 4;
+pub const WM_SKIP_HEADING: u32 = WM_APP + 4;
+/// Runs the command at the given position in `Command::ALL`.
+pub const WM_RUN_COMMAND: u32 = WM_APP + 5;
 
-/// The buttons, in order from left to right.  A button's command number is its
-/// position here plus `FIRST_BUTTON`.
-const BUTTONS: [Text; 6] = [
-    Text::ButtonTestList,
-    Text::ButtonGroup,
-    Text::ButtonDark,
-    Text::ButtonMeasure,
-    Text::ButtonCrash,
-    Text::ButtonHang,
-];
-const FIRST_BUTTON: usize = 100;
+pub const HELPER_TIMER: usize = 1;
+const SAVE_TIMER: usize = 2;
+pub const TEST_TIMER: usize = 3;
 
-/// The items of our own right-click menu, numbered from `FIRST_MENU_ITEM`.
-const MENU_ITEMS: [Text; 3] = [Text::MenuOpen, Text::MenuCopyPath, Text::MenuMore];
-const FIRST_MENU_ITEM: usize = 200;
+/// How long to wait after a change before saving, so that several quick
+/// changes are saved together.
+const SAVE_DELAY_MS: u32 = 500;
 
-const COLUMNS: [(Text, i32); 4] = [
-    (Text::ColumnName, 380),
-    (Text::ColumnModified, 150),
-    (Text::ColumnType, 180),
-    (Text::ColumnSize, 90),
-];
-const SIZE_COLUMN: usize = 3;
+/// The name of the main window's class, by which a second copy finds it.
+pub const WINDOW_CLASS: PCWSTR = w!("AptusMain");
 
-const TEST_ROWS: usize = 100_000;
-
-/// How long the helper may take to show a menu before it is replaced.
-const HELPER_TIMEOUT_MS: u32 = 10_000;
-const HELPER_TIMER: usize = 1;
-/// After this many failures, stop restarting the helper.
-const HELPER_MAX_FAILURES: u32 = 5;
-
-/// Heights and gaps, before scaling for the screen.
-const BAR_HEIGHT: i32 = 32;
-const STATUS_HEIGHT: i32 = 24;
-const GAP: i32 = 4;
-
-/// Progress through the automatic measurements.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stage {
-    Idle,
-    /// Reading temporary folders on a background thread.
-    Folders,
-    /// Waiting for a replacement after crashing the helper on purpose.
-    HelperRecovery(Instant),
+/// Whether a command can be used at the moment, and whether it is ticked.
+pub struct CommandState {
+    pub is_enabled: bool,
+    pub is_checked: bool,
 }
 
-/// The result of reading a folder on a background thread.
-struct FolderRead {
-    /// Results older than the latest request are ignored.
-    generation: u32,
-    path: PathBuf,
-    started: Instant,
-    result: std::io::Result<FileList>,
-}
+pub struct App {
+    pub window: Cell<HWND>,
+    /// The box showing the current path.
+    pub address: Cell<HWND>,
+    /// The box for renaming a tab, which exists only while in use.
+    pub tab_name: Cell<HWND>,
+    pub sides: [Side; 2],
+    pub chrome: Chrome,
+    pub menus: Menus,
+    pub helper: HelperState,
 
-struct App {
-    window: Cell<HWND>,
-    list: Cell<HWND>,
-    path_box: Cell<HWND>,
-    buttons: Cell<[HWND; BUTTONS.len()]>,
-
-    translations: Translations,
-    log: TimingLog,
-    types: TypeCache,
+    pub translations: Translations,
+    pub types: TypeCache,
+    /// The icons of individual files, or `None` while being read.
+    pub icons: RefCell<HashMap<String, Option<i32>>>,
     theme: RefCell<Rc<Theme>>,
     fonts: RefCell<Rc<Fonts>>,
-    dpi: Cell<u32>,
+    pub dpi: Cell<u32>,
+    /// A drawing surface used only for measuring text.
+    measuring: HDC,
 
-    files: RefCell<FileList>,
-    /// `None` while showing made-up test rows.
-    folder: RefCell<Option<PathBuf>>,
-    grouping: Cell<Grouping>,
-    folder_generation: Cell<u32>,
-    status: RefCell<String>,
+    io: RefCell<Option<Rc<Io>>>,
+    pub listings: RefCell<Listings>,
+    drives: RefCell<Vec<Drive>>,
 
-    helper: RefCell<Option<Helper>>,
-    helper_status: Cell<Text>,
-    helper_generation: Cell<u32>,
-    helper_failures: Cell<u32>,
-
-    /// Set while our own menu is opening.
-    menu_started: Cell<Option<Instant>>,
-    started_up: Cell<bool>,
-    stage: Cell<Stage>,
-    exit_when_measured: bool,
+    pub session: RefCell<Session>,
+    pub layout: RefCell<Layout>,
+    /// Something the user should know, shown in the status bar.
+    pub message: RefCell<Option<String>>,
+    /// Where the last right-click menu appeared.
+    pub menu_position: Cell<POINT>,
+    state_file: PathBuf,
+    has_started: Cell<bool>,
+    /// Whether Alt has been used in a shortcut since it was pressed.
+    pub alt_was_used: Cell<bool>,
 }
 
 thread_local! {
-    static APP: Cell<Option<&'static App>> = const { Cell::new(None) };
+    pub static APP: Cell<Option<&'static App>> = const { Cell::new(None) };
+}
+
+/// How to start.
+pub struct Options {
+    /// Folders given on the command line.
+    pub folders: Vec<Location>,
+    pub state_file: PathBuf,
+    pub is_self_test: bool,
 }
 
 /// Opens the main window and runs until it is closed.
-pub fn run(folder: Option<PathBuf>, measure_and_exit: bool) {
+pub fn run(options: Options) {
     // SAFETY: ordinary single-threaded window creation and message handling.
     unsafe {
         // Looking up icons requires COM.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        step("registering fonts");
         theme::register_fonts();
         // There is one per process and it is needed until exit, so leaking it
         // is simpler and safer than freeing it.
-        let app: &'static App = Box::leak(Box::new(App::new(measure_and_exit)));
+        let app: &'static App = Box::leak(Box::new(App::new(options.state_file)));
         APP.set(Some(app));
+        for folder in options.folders {
+            app.session.borrow_mut().open_in_new_tab(folder);
+        }
         if let Err(error) = app.create_window() {
-            app.log.write(&format!("Could not create the window: {error}"));
+            log::write(&format!("Could not create the window: {error}"));
             return;
         }
-        app.log.write(&format!(
-            "Start to window visible: {}",
-            timing::milliseconds(win::time_since_process_start())
-        ));
-
-        let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
-        let folder = folder.and_then(|folder| standard_path(&folder.to_string_lossy()));
-        app.open_folder(folder.or(home).unwrap_or_else(|| PathBuf::from(r"C:\")));
-
+        log::timing("Start to window visible", win::time_since_process_start());
+        app.show();
+        if options.is_self_test {
+            crate::self_test::start(app);
+        }
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
-            // The path box is a plain edit control, which ignores Enter.
-            let is_enter = (message.message == WM_KEYDOWN)
-                && (message.wParam.0 == (VK_RETURN.0 as usize))
-                && (message.hwnd == app.path_box.get());
-            if is_enter {
-                app.open_typed_path();
+            if keyboard::handle(app, &message) {
                 continue;
             }
             let _ = TranslateMessage(&message);
@@ -178,48 +148,96 @@ pub fn run(folder: Option<PathBuf>, measure_and_exit: bool) {
     }
 }
 
+/// The folder to show when there is nothing better.
+fn home() -> Location {
+    std::env::var("USERPROFILE").map_or(Location::ThisPc, Location::Path)
+}
+
+/// Converts typed text to a location, resolving `..` and relative paths
+/// without touching the disk.
+pub fn typed_location(text: &str) -> Option<Location> {
+    let path = PathBuf::from(windows_path::normalise(text)?);
+    let path = std::path::absolute(&path).unwrap_or(path);
+    windows_path::normalise(&path.to_string_lossy()).map(Location::Path)
+}
+
 impl App {
-    fn new(exit_when_measured: bool) -> App {
+    fn new(state_file: PathBuf) -> App {
         const DEFAULT_DPI: u32 = 96;
+        let state = aptus_core::store::load(&state_file, |text| State::from_text(text, home()))
+            .unwrap_or_else(|| State::new(home()));
         App {
             window: Cell::default(),
-            list: Cell::default(),
-            path_box: Cell::default(),
-            buttons: Cell::default(),
+            address: Cell::default(),
+            tab_name: Cell::default(),
+            sides: Default::default(),
+            chrome: Chrome::default(),
+            menus: Menus::default(),
+            helper: HelperState::default(),
             translations: Translations::uk_english(),
-            log: TimingLog::new(),
             types: TypeCache::default(),
-            theme: RefCell::new(Rc::new(Theme::new(false))),
+            icons: RefCell::default(),
+            theme: RefCell::new(Rc::new(Theme::new(state.layout.dark))),
             fonts: RefCell::new(Rc::new(Fonts::new(DEFAULT_DPI))),
             dpi: Cell::new(DEFAULT_DPI),
-            files: RefCell::default(),
-            folder: RefCell::new(None),
-            grouping: Cell::new(Grouping::None),
-            folder_generation: Cell::new(0),
-            status: RefCell::default(),
-            helper: RefCell::new(None),
-            helper_status: Cell::new(Text::HelperStarting),
-            helper_generation: Cell::new(0),
-            helper_failures: Cell::new(0),
-            menu_started: Cell::new(None),
-            started_up: Cell::new(false),
-            stage: Cell::new(Stage::Idle),
-            exit_when_measured,
+            // SAFETY: the call has no memory safety requirements.
+            measuring: unsafe { CreateCompatibleDC(None) },
+            io: RefCell::new(None),
+            listings: RefCell::default(),
+            drives: RefCell::default(),
+            session: RefCell::new(state.session),
+            layout: RefCell::new(state.layout),
+            message: RefCell::new(None),
+            menu_position: Cell::default(),
+            state_file,
+            has_started: Cell::new(false),
+            alt_was_used: Cell::new(false),
         }
     }
 
     // Cloning the `Rc` means nothing stays borrowed while drawing.
-    fn theme(&self) -> Rc<Theme> {
+    pub fn theme(&self) -> Rc<Theme> {
         self.theme.borrow().clone()
     }
 
-    fn fonts(&self) -> Rc<Fonts> {
+    pub fn fonts(&self) -> Rc<Fonts> {
         self.fonts.borrow().clone()
     }
 
+    /// The background threads, which can start once the window exists.
+    pub fn io(&self) -> Rc<Io> {
+        let mut io = self.io.borrow_mut();
+        let create = || Rc::new(Io::new(Mailbox::new(self.window.get()), WM_IO_REPLY));
+        io.get_or_insert_with(create).clone()
+    }
+
     /// Converts a size designed for a standard screen to this one.
-    fn scale(&self, size: i32) -> i32 {
+    pub fn scale(&self, size: i32) -> i32 {
         (size * (self.dpi.get() as i32)) / 96
+    }
+
+    pub fn text_width(&self, text: &str) -> i32 {
+        self.width_in(text, self.fonts().regular)
+    }
+
+    pub fn bold_text_width(&self, text: &str) -> i32 {
+        self.width_in(text, self.fonts().bold)
+    }
+
+    fn width_in(&self, text: &str, font: HFONT) -> i32 {
+        let text: Vec<u16> = text.encode_utf16().collect();
+        if text.is_empty() {
+            return 0;
+        }
+        let mut size = SIZE::default();
+        // SAFETY: the surface lives as long as the program, and the font as
+        // long as this call.
+        unsafe {
+            let previous = SelectObject(self.measuring, font.into());
+            let _ = GetTextExtentPoint32W(self.measuring, &text, &mut size);
+            SelectObject(self.measuring, previous);
+        }
+        size.cx
     }
 
     // ----- Creating and arranging the window -----
@@ -232,9 +250,10 @@ impl App {
         })
         .ok()?;
         let class = WNDCLASSW {
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(window_procedure),
             hInstance: instance.into(),
-            lpszClassName: w!("AptusMain"),
+            lpszClassName: WINDOW_CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             ..Default::default()
         };
@@ -242,7 +261,7 @@ impl App {
         let title = wide(self.translations.get(Text::WindowTitle));
         let window = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("AptusMain"),
+            WINDOW_CLASS,
             pointer(&title),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
@@ -255,904 +274,863 @@ impl App {
             None,
         )?;
         self.window.set(window);
-        step("window created; creating controls");
-
-        let child = |class: PCWSTR, text: PCWSTR, style: u32, id: usize| {
-            CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                class,
-                text,
-                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style),
-                0,
-                0,
-                0,
-                0,
-                Some(window),
-                Some(HMENU(id as *mut _)),
-                Some(instance.into()),
-                None,
-            )
-        };
-        self.path_box.set(child(w!("EDIT"), w!(""), ES_AUTOHSCROLL as u32, 1)?);
-        let mut buttons = [HWND::default(); BUTTONS.len()];
-        for (index, button) in buttons.iter_mut().enumerate() {
-            *button = child(w!("BUTTON"), w!(""), BS_OWNERDRAW as u32, FIRST_BUTTON + index)?;
+        self.address.set(self.create_child(w!("EDIT"), ES_AUTOHSCROLL as u32)?);
+        for (index, side) in self.sides.iter().enumerate() {
+            side.list.set(self.create_list(index)?);
         }
-        self.buttons.set(buttons);
+        self.apply_theme();
+        self.set_dpi(GetDpiForWindow(window));
+        let is_maximised = self.restore_placement();
+        let _ = ShowWindow(window, if is_maximised { SW_SHOWMAXIMIZED } else { SW_SHOW });
+        let _ = SetFocus(Some(self.sides[0].list.get()));
+        Ok(())
+    }
 
-        let list_style = LVS_REPORT | LVS_OWNERDATA | LVS_SHAREIMAGELISTS | LVS_SHOWSELALWAYS;
-        let list = child(w!("SysListView32"), w!(""), list_style, 2)?;
-        self.list.set(list);
-        let extended = (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as usize;
+    /// Creates a control, hidden and without a size until arranged.
+    pub unsafe fn create_child(&self, class: PCWSTR, style: u32) -> Result<HWND> {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            w!(""),
+            WS_CHILD | WS_CLIPSIBLINGS | WINDOW_STYLE(style),
+            0,
+            0,
+            0,
+            0,
+            Some(self.window.get()),
+            None,
+            Some(GetModuleHandleW(None)?.into()),
+            None,
+        )
+    }
+
+    unsafe fn create_list(&self, index: usize) -> Result<HWND> {
+        let style = LVS_REPORT | LVS_OWNERDATA | LVS_SHAREIMAGELISTS | LVS_SHOWSELALWAYS;
+        let list = self.create_child(w!("SysListView32"), style)?;
+        let extended = (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP) as usize;
         send(list, LVM_SETEXTENDEDLISTVIEWSTYLE, extended, extended as isize);
         send(list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, TypeCache::image_list().0);
-        let _ = SetWindowSubclass(list, Some(list_procedure), 1, 0);
-        for (index, (_, width)) in COLUMNS.iter().enumerate() {
+        let _ = SetWindowSubclass(list, Some(list_procedure), 1, index);
+        for (position, (_, key)) in COLUMNS.iter().enumerate() {
             let column = LVCOLUMNW {
                 mask: LVCF_WIDTH | LVCF_FMT | LVCF_SUBITEM,
-                fmt: if index == SIZE_COLUMN { LVCFMT_RIGHT } else { LVCFMT_LEFT },
-                cx: *width,
-                iSubItem: index as i32,
+                fmt: if *key == SortKey::Size { LVCFMT_RIGHT } else { LVCFMT_LEFT },
+                iSubItem: position as i32,
                 ..Default::default()
             };
-            send(list, LVM_INSERTCOLUMNW, index, &column as *const _ as isize);
+            send(list, LVM_INSERTCOLUMNW, position, &column as *const _ as isize);
         }
+        Ok(list)
+    }
 
-        step("controls created; applying theme");
-        self.apply_theme();
-        step("theme applied; setting fonts and sizes");
-        self.set_dpi(GetDpiForWindow(window));
-        let size = (self.scale(1060), self.scale(640));
-        let _ = SetWindowPos(window, None, 0, 0, size.0, size.1, SWP_NOMOVE | SWP_NOZORDER);
-        step("arranged; showing the window");
-        let _ = ShowWindow(window, SW_SHOW);
-        step("shown; moving the focus");
-        let _ = SetFocus(Some(list));
-        step("focused; painting");
-        let _ = UpdateWindow(window);
-        step("painted");
-        Ok(())
+    /// Puts the window where it was last time, returning whether it should be
+    /// maximised.
+    unsafe fn restore_placement(&self) -> bool {
+        let window = self.window.get();
+        let saved = self.layout.borrow().window;
+        let Some(saved) = saved else {
+            let (width, height) = (self.scale(1100), self.scale(680));
+            let _ = SetWindowPos(window, None, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER);
+            return false;
+        };
+        let area = RECT {
+            left: saved.left,
+            top: saved.top,
+            right: saved.left + saved.width.max(300),
+            bottom: saved.top + saved.height.max(200),
+        };
+        // That screen may have been unplugged since.
+        if !MonitorFromRect(&area, MONITOR_DEFAULTTONULL).is_invalid() {
+            let placement = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                showCmd: SW_HIDE.0 as u32,
+                rcNormalPosition: area,
+                ..Default::default()
+            };
+            let _ = SetWindowPlacement(window, &placement);
+        }
+        saved.maximised
+    }
+
+    unsafe fn remember_placement(&self) {
+        let window = self.window.get();
+        let mut placement = WINDOWPLACEMENT {
+            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        if GetWindowPlacement(window, &mut placement).is_ok() {
+            let area = placement.rcNormalPosition;
+            self.layout.borrow_mut().window = Some(WindowPlacement {
+                left: area.left,
+                top: area.top,
+                width: area.right - area.left,
+                height: area.bottom - area.top,
+                maximised: IsZoomed(window).as_bool(),
+            });
+            self.save_soon();
+        }
     }
 
     /// Rebuilds everything that depends on the screen scaling.
     fn set_dpi(&self, dpi: u32) {
-        let old_dpi = self.dpi.replace(dpi.max(1)) as i32;
+        let dpi = dpi.max(1);
+        self.dpi.set(dpi);
         let fonts = Rc::new(Fonts::new(dpi));
         // Keep the old fonts alive until every control has the new ones.
         let old_fonts = self.fonts.replace(fonts.clone());
-        for control in [self.path_box.get(), self.list.get()] {
+        for control in [self.address.get(), self.sides[0].list.get(), self.sides[1].list.get()] {
             send(control, WM_SETFONT, fonts.regular.0 as usize, 1);
         }
-        for index in 0..COLUMNS.len() {
-            let width = send(self.list.get(), LVM_GETCOLUMNWIDTH, index, 0) as i32;
-            let scaled = (width * (dpi as i32)) / old_dpi;
-            send(self.list.get(), LVM_SETCOLUMNWIDTH, index, scaled as isize);
-        }
         drop(old_fonts);
+        self.arrange();
     }
 
-    unsafe fn arrange(&self) {
-        let mut area = RECT::default();
-        if GetClientRect(self.window.get(), &mut area).is_err() {
-            return;
+    /// One side of the area below the tabs.
+    pub fn side_area(&self, side: usize) -> RECT {
+        let content = self.areas().content;
+        if !self.session.borrow().tab().is_split() {
+            return content;
         }
-        let (bar, gap) = (self.scale(BAR_HEIGHT), self.scale(GAP));
-        let button_width = self.scale(104);
-        let buttons_left = area.right - ((button_width + gap) * (BUTTONS.len() as i32));
-        let control_height = bar - (gap * 2);
-        let place = |control: HWND, x: i32, y: i32, width: i32, height: i32| {
-            let _ = MoveWindow(control, x, y, width.max(0), height.max(0), true);
+        let middle = (content.left + content.right) / 2;
+        if side == 0 {
+            RECT { right: middle - self.scale(1), ..content }
+        } else {
+            RECT { left: middle + self.scale(1), ..content }
+        }
+    }
+
+    /// Where one side's list of files goes.
+    pub fn list_area(&self, side: usize) -> RECT {
+        self.side_area(side)
+    }
+
+    /// Moves the controls to suit the window and the active tab.
+    pub fn arrange(&self) {
+        let place = |control: HWND, area: RECT, is_visible: bool| {
+            let (width, height) = (area.right - area.left, area.bottom - area.top);
+            // SAFETY: the controls are ours.
+            unsafe {
+                let (width, height) = (width.max(0), height.max(0));
+                let _ = MoveWindow(control, area.left, area.top, width, height, true);
+                let _ = ShowWindow(control, if is_visible { SW_SHOWNA } else { SW_HIDE });
+            }
         };
+        let mut address = self.address_area();
         // The text sits at the top of an edit control, so make it only as tall
         // as one line and centre that.
-        let line = self.scale(18);
-        place(self.path_box.get(), gap * 2, (bar - line) / 2, buttons_left - (gap * 4), line);
-        for (index, button) in self.buttons.get().into_iter().enumerate() {
-            let x = buttons_left + ((button_width + gap) * (index as i32));
-            place(button, x, gap, button_width, control_height);
+        let line = self.scale(17);
+        address.left += self.scale(8);
+        address.right -= self.scale(6);
+        address.top += (address.bottom - address.top - line) / 2;
+        address.bottom = address.top + line;
+        place(self.address.get(), address, true);
+
+        for (index, side) in self.sides.iter().enumerate() {
+            let is_shown = self
+                .location_of(index)
+                .is_some_and(|location| self.failure_of(&location).is_none());
+            place(side.list.get(), self.list_area(index), is_shown);
         }
-        let list_height = area.bottom - bar - self.scale(STATUS_HEIGHT);
-        place(self.list.get(), 0, bar, area.right, list_height);
-        let _ = InvalidateRect(Some(self.window.get()), None, true);
+        self.repaint_chrome();
     }
 
     fn apply_theme(&self) {
         let theme = self.theme();
-        let list = self.list.get();
         theme::apply_to_frame(self.window.get(), theme.is_dark);
-        theme::apply_to_control(list, theme.is_dark);
         let background = theme.colours.background.0 as isize;
-        send(list, LVM_SETBKCOLOR, 0, background);
-        send(list, LVM_SETTEXTBKCOLOR, 0, background);
-        send(list, LVM_SETTEXTCOLOR, 0, theme.colours.text.0 as isize);
+        for side in &self.sides {
+            let list = side.list.get();
+            theme::apply_to_control(list, theme.is_dark);
+            send(list, LVM_SETBKCOLOR, 0, background);
+            send(list, LVM_SETTEXTBKCOLOR, 0, background);
+            send(list, LVM_SETTEXTCOLOR, 0, theme.colours.text.0 as isize);
+        }
+        self.repaint_all();
     }
 
-    fn repaint_now(&self, window: HWND) {
+    fn repaint_all(&self) {
         // SAFETY: the window handle is ours.
         unsafe {
-            let flags = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW;
-            let _ = RedrawWindow(Some(window), None, None, flags);
-            // Make sure the drawing has happened, not merely been queued.
-            let _ = GdiFlush();
+            let flags = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME;
+            let _ = RedrawWindow(Some(self.window.get()), None, None, flags);
         }
     }
 
-    fn set_status(&self, status: String) {
-        self.status.replace(status);
-        self.repaint_status();
+    // ----- Showing the active tab -----
+
+    /// Changes the tabs in some way, and then shows and saves the result.
+    pub fn change(&self, change: impl FnOnce(&mut Session)) {
+        self.remember();
+        self.message.replace(None);
+        change(&mut self.session.borrow_mut());
+        self.show();
+        self.save_soon();
     }
 
-    fn repaint_status(&self) {
-        // SAFETY: the window handle is ours.
-        unsafe {
-            let mut area = RECT::default();
-            let _ = GetClientRect(self.window.get(), &mut area);
-            area.top = area.bottom - self.scale(STATUS_HEIGHT);
-            let _ = InvalidateRect(Some(self.window.get()), Some(&area), true);
+    /// Makes the window match the active tab.
+    pub fn show(&self) {
+        let tab = self.session.borrow().tab().clone();
+        for pane in &tab.panes {
+            // Show what is already known at once, and check it meanwhile.
+            self.read(&pane.location);
+        }
+        self.show_known();
+        let title = self.tab_title(&tab);
+        let title = self.translations.format(Text::WindowTitleFolder, &[("folder", &title)]);
+        let title = wide(&title);
+        // SAFETY: the window is ours and the text is live.
+        let _ = unsafe { SetWindowTextW(self.window.get(), pointer(&title)) };
+        self.show_address();
+    }
+
+    /// Shows what has been read so far, without reading anything.
+    fn show_known(&self) {
+        let tab = self.session.borrow().tab().clone();
+        for (index, pane) in tab.panes.iter().enumerate() {
+            self.show_side(index, pane);
+        }
+        self.arrange();
+    }
+
+    /// Puts the current path back into the address box.
+    pub fn show_address(&self) {
+        let location = self.session.borrow().tab().pane().location.clone();
+        let text = wide(&self.place_name(&location));
+        send(self.address.get(), WM_SETTEXT, 0, text.as_ptr() as isize);
+    }
+
+    pub fn focus_list(&self) {
+        // SAFETY: the control is ours.
+        let _ = unsafe { SetFocus(Some(self.sides[self.active_side()].list.get())) };
+    }
+
+    pub fn active_side(&self) -> usize {
+        self.session.borrow().tab().active_pane.min(self.sides.len() - 1)
+    }
+
+    /// Makes one side of a split tab the active one.
+    pub fn activate_side(&self, index: usize) {
+        {
+            let mut session = self.session.borrow_mut();
+            let tab = session.tab_mut();
+            if (index >= tab.panes.len()) || (index == tab.active_pane) {
+                return;
+            }
+            tab.active_pane = index;
+        }
+        self.show_address();
+        self.repaint_chrome();
+        self.save_soon();
+    }
+
+    pub fn location_of(&self, side: usize) -> Option<Location> {
+        self.session.borrow().tab().panes.get(side).map(|pane| pane.location.clone())
+    }
+
+    // ----- Reading folders -----
+
+    /// Starts reading a folder, unless that is already happening.
+    pub fn read(&self, location: &Location) {
+        let should_start = self.listings.borrow_mut().request(location);
+        if should_start {
+            self.io().start(Job::Read(location.clone()));
         }
     }
 
-    // ----- Showing folders -----
-
-    fn open_typed_path(&self) {
-        let length = send(self.path_box.get(), WM_GETTEXTLENGTH, 0, 0) as usize;
-        let mut buffer = vec![0u16; length + 1];
-        let copied =
-            send(self.path_box.get(), WM_GETTEXT, buffer.len(), buffer.as_mut_ptr() as isize);
-        let text = String::from_utf16_lossy(&buffer[..(copied as usize)]);
-        if let Some(path) = standard_path(&text) {
-            self.open_folder(path);
-        }
+    pub fn entries_of(&self, location: &Location) -> Option<Rc<Vec<Entry>>> {
+        self.listings.borrow().entries(location)
     }
 
-    /// Reads a folder in the background and then shows it.
-    ///
-    /// The current list stays usable meanwhile, however long that takes.
-    fn open_folder(&self, path: PathBuf) {
-        let generation = self.folder_generation.get() + 1;
-        self.folder_generation.set(generation);
-        let name = path.display().to_string();
-        self.set_status(self.translations.format(Text::StatusLoading, &[("path", &name)]));
-        let mailbox = Mailbox::new(self.window.get());
-        let arrangement = Arrangement { grouping: self.grouping.get(), ..Default::default() };
-        let started = Instant::now();
-        std::thread::spawn(move || {
-            let result =
-                files::read_folder(&path).map(|entries| FileList::new(entries, &arrangement));
-            mailbox.post(WM_FOLDER_READ, FolderRead { generation, path, started, result });
-        });
+    pub fn failure_of(&self, location: &Location) -> Option<Failure> {
+        self.listings.borrow().failure(location)
     }
 
-    fn folder_was_read(&self, read: FolderRead) {
-        // The user may have moved on while a slow folder was being read.
-        if read.generation == self.folder_generation.get() {
-            let path = read.path.display().to_string();
-            match read.result {
-                Ok(mut list) => {
-                    // The grouping may have been changed in the meantime.
-                    list.set_grouping(self.grouping.get());
-                    let count = format::count(list.entry_count() as u64);
-                    self.folder.replace(Some(read.path));
-                    self.show_list(list, &path);
-                    self.log.write(&format!(
-                        "Open a folder of {count} items: {}",
-                        timing::milliseconds(read.started.elapsed())
-                    ));
-                }
-                Err(error) => {
-                    // Stay where we are, as the requirements ask.
-                    let reason = error.to_string();
-                    let values = [("path", path.as_str()), ("reason", reason.as_str())];
-                    self.set_status(self.translations.format(Text::StatusUnavailable, &values));
+    fn received(&self, reply: Reply) {
+        match reply {
+            Reply::Read { location, result, taken } => {
+                log::timing("Read a folder", taken);
+                self.folder_was_read(&location, result);
+            }
+            Reply::Drives(drives) => {
+                self.drives.replace(drives);
+                let entries = self
+                    .drives
+                    .borrow()
+                    .iter()
+                    .map(|drive| Entry {
+                        name: self.name_of_drive(drive),
+                        is_folder: true,
+                        ..Entry::default()
+                    })
+                    .collect();
+                self.folder_was_read(&Location::ThisPc, Ok(entries));
+            }
+            Reply::Nearest { wanted, found } => {
+                // The user may have gone elsewhere while this was happening.
+                let is_still_there = self.session.borrow().tab().pane().location == wanted;
+                if is_still_there {
+                    self.navigate(found);
                 }
             }
+            Reply::Icon { path, icon } => {
+                self.icons.borrow_mut().insert(path, Some(icon));
+                for side in &self.sides {
+                    // SAFETY: the control is ours.
+                    let _ = unsafe { InvalidateRect(Some(side.list.get()), None, false) };
+                }
+            }
+            Reply::Saved(Ok(())) => {}
+            Reply::Saved(Err(error)) => {
+                let reason = error.to_string();
+                self.tell(self.translations.format(Text::StatusCannotSave, &[("reason", &reason)]));
+            }
+        }
+    }
+
+    fn folder_was_read(
+        &self,
+        location: &Location,
+        result: std::result::Result<Vec<Entry>, Failure>,
+    ) {
+        // Keep the selection of a folder that is about to be shown afresh.
+        self.remember();
+        let received = self.listings.borrow_mut().receive(location, result);
+        if received.read_again {
+            self.read(location);
+        }
+        if received.is_changed {
+            self.show_known();
         }
         self.finish_starting();
     }
 
-    fn show_list(&self, list: FileList, path: &str) {
-        let count = format::count(list.entry_count() as u64);
-        self.files.replace(list);
-        let text = wide(path);
-        send(self.path_box.get(), WM_SETTEXT, 0, text.as_ptr() as isize);
-        self.set_status(self.translations.format(Text::StatusItems, &[("count", &count)]));
-        self.refresh_rows();
-        self.repaint_now(self.window.get());
-    }
-
-    /// Tells the list control that its rows have changed.
-    fn refresh_rows(&self) {
-        let count = self.files.borrow().row_count();
-        let first = self.files.borrow().nearest_entry_row(0, Direction::Down);
-        let list = self.list.get();
-        self.set_row_state(usize::MAX, 0);
-        send(list, LVM_SETITEMCOUNT, count, 0);
-        send(list, LVM_ENSUREVISIBLE, 0, 0);
-        if let Some(first) = first {
-            self.set_row_state(first, LVIS_FOCUSED.0);
+    /// Forgets folders that no tab shows, so that memory use stays small.
+    fn forget_unused_folders(&self) {
+        let mut wanted = HashSet::from([Location::ThisPc]);
+        for tab in self.session.borrow().tabs() {
+            wanted.extend(tab.panes.iter().map(|pane| pane.location.clone()));
         }
-    }
-
-    /// Changes whether a row is selected or focused; `usize::MAX` means all.
-    fn set_row_state(&self, row: usize, state: u32) {
-        let item = LVITEMW {
-            stateMask: LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0),
-            state: LIST_VIEW_ITEM_STATE_FLAGS(state),
-            ..Default::default()
-        };
-        send(self.list.get(), LVM_SETITEMSTATE, row, &item as *const _ as isize);
-    }
-
-    fn show_test_rows(&self) {
-        // Any folder still being read is no longer wanted.
-        self.folder_generation.set(self.folder_generation.get() + 1);
-        let entries = synthetic_entries(TEST_ROWS);
-        let started = Instant::now();
-        let list = FileList::new(
-            entries,
-            &Arrangement { grouping: self.grouping.get(), ..Default::default() },
-        );
-        let sorted = started.elapsed();
-        self.folder.replace(None);
-        let started = Instant::now();
-        self.show_list(list, "");
-        self.log.write(&format!(
-            "Show 100,000 rows: {} (after sorting for {})",
-            timing::milliseconds(started.elapsed()),
-            timing::milliseconds(sorted)
-        ));
-    }
-
-    // ----- Buttons -----
-
-    fn button_pressed(&self, button: Text) {
-        match button {
-            Text::ButtonTestList => self.show_test_rows(),
-            Text::ButtonGroup => {
-                let started = Instant::now();
-                let grouping = match self.grouping.get() {
-                    Grouping::None => Grouping::ByType,
-                    Grouping::ByType => Grouping::None,
-                };
-                self.grouping.set(grouping);
-                self.files.borrow_mut().set_grouping(grouping);
-                self.refresh_rows();
-                self.repaint_now(self.window.get());
-                self.log.write(&format!(
-                    "Change grouping of {} items: {}",
-                    format::count(self.files.borrow().entry_count() as u64),
-                    timing::milliseconds(started.elapsed())
-                ));
-            }
-            Text::ButtonDark => {
-                let started = Instant::now();
-                let is_dark = !self.theme().is_dark;
-                let old_theme = self.theme.replace(Rc::new(Theme::new(is_dark)));
-                self.apply_theme();
-                self.repaint_now(self.window.get());
-                drop(old_theme);
-                self.log.write(&format!(
-                    "Switch dark mode: {}",
-                    timing::milliseconds(started.elapsed())
-                ));
-            }
-            Text::ButtonMeasure => self.measure(),
-            Text::ButtonCrash => self.ask_helper(&Request::Crash),
-            Text::ButtonHang => self.ask_helper(&Request::Hang),
-            _ => {}
-        }
-        // SAFETY: the list is a live child of our window.
-        let _ = unsafe { SetFocus(Some(self.list.get())) };
-    }
-
-    // ----- Measurements -----
-
-    fn measure(&self) {
-        if self.stage.get() != Stage::Idle {
-            return;
-        }
-        self.stage.set(Stage::Folders);
-        self.show_test_rows();
-
-        let mut samples = Vec::new();
-        for run in 0..10 {
-            // Alternate between the ends, so that every row must be redrawn.
-            let row = if (run % 2) == 0 { TEST_ROWS - 1 } else { 0 };
-            let started = Instant::now();
-            send(self.list.get(), LVM_ENSUREVISIBLE, row, 0);
-            self.repaint_now(self.list.get());
-            samples.push(started.elapsed());
-        }
-        let result = timing::summary(&samples).unwrap_or_default();
-        self.log.write(&format!("Jump between ends of 100,000 rows: {result}"));
-
-        self.set_status(self.translations.get(Text::StatusMeasuring).to_string());
-        let mailbox = Mailbox::new(self.window.get());
-        std::thread::spawn(move || {
-            mailbox.post(WM_MEASURED, crate::measure::folder_reading());
-        });
-    }
-
-    fn folders_were_measured(&self, result: std::io::Result<Vec<String>>) {
-        match result {
-            Ok(lines) => {
-                for line in lines {
-                    self.log.write(&line);
-                }
-                // Finally, check that a crash in the helper is harmless.
-                self.stage.set(Stage::HelperRecovery(Instant::now()));
-                self.ask_helper(&Request::Crash);
-            }
-            Err(error) => {
-                let reason = error.to_string();
-                self.log.write(&format!("Measurement failed: {reason}"));
-                let values = [("reason", reason.as_str())];
-                self.set_status(self.translations.format(Text::StatusMeasureFailed, &values));
-                self.finish_measuring();
-            }
-        }
-    }
-
-    fn finish_measuring(&self) {
-        self.stage.set(Stage::Idle);
-        if self.exit_when_measured {
-            // SAFETY: the window is ours and this is the thread that made it.
-            let _ = unsafe { DestroyWindow(self.window.get()) };
-        }
+        self.listings.borrow_mut().retain(&wanted);
     }
 
     /// Does the work deliberately left until the first folder is on screen.
     fn finish_starting(&self) {
-        if self.started_up.replace(true) {
+        if self.has_started.replace(true) {
             return;
         }
-        if diagnose::is_probe() {
-            step("first folder shown");
-            // Getting this far is success, so there is nothing more to test.
-            // SAFETY: the window is ours and this is the thread that made it.
-            let _ = unsafe { DestroyWindow(self.window.get()) };
-            return;
+        // SAFETY: the window handle is ours.
+        unsafe {
+            let flags = RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW;
+            let _ = RedrawWindow(Some(self.window.get()), None, None, flags);
+            // Make sure the drawing has happened, not merely been queued.
+            let _ = GdiFlush();
         }
-        self.log.write(&format!(
-            "Start to first complete paint: {}",
-            timing::milliseconds(win::time_since_process_start())
-        ));
+        log::timing("Start to first complete paint", win::time_since_process_start());
         self.start_helper();
-    }
-
-    // ----- The helper process -----
-
-    fn start_helper(&self) {
-        let generation = self.helper_generation.get() + 1;
-        self.helper_generation.set(generation);
-        let mailbox = Mailbox::new(self.window.get());
-        // Replacing the old value ends any previous helper.
-        match Helper::start(generation, mailbox, WM_HELPER_EVENT) {
-            Ok(helper) => drop(self.helper.replace(Some(helper))),
-            Err(error) => {
-                self.log.write(&format!("Could not start the helper: {error}"));
-                drop(self.helper.replace(None));
-                self.set_helper_status(Text::HelperStopped);
-            }
+        // The names of the drives are needed for tabs as well as This PC.
+        if self.listings.borrow().is_unknown(&Location::ThisPc) {
+            self.read(&Location::ThisPc);
         }
     }
 
-    fn set_helper_status(&self, status: Text) {
-        self.helper_status.set(status);
-        self.repaint_status();
+    // ----- Names -----
+
+    fn name_of_drive(&self, drive: &Drive) -> String {
+        let letter = drive.letter.to_string();
+        let kind = self.translations.get(match drive.kind {
+            DriveKind::Local => Text::DriveLocal,
+            DriveKind::Removable => Text::DriveRemovable,
+            DriveKind::Network => Text::DriveNetwork,
+            DriveKind::Optical => Text::DriveOptical,
+        });
+        let name = drive.label.as_deref().unwrap_or(kind);
+        self.translations.format(Text::DriveNamed, &[("name", name), ("letter", &letter)])
     }
 
-    /// Sends a request and expects an answer within the time limit.
-    fn ask_helper(&self, request: &Request) {
-        let sent = self.helper.borrow_mut().as_mut().is_some_and(|helper| helper.send(request));
-        // Opening a file reports only failures, so there is nothing to await.
-        if sent && (!matches!(request, Request::Open { .. })) {
-            self.set_helper_status(Text::HelperBusy);
-            // SAFETY: the timer belongs to our window.
-            unsafe { SetTimer(Some(self.window.get()), HELPER_TIMER, HELPER_TIMEOUT_MS, None) };
+    /// The name of a drive, if the location is one that is known.
+    pub fn drive_name(&self, location: &Location) -> Option<String> {
+        let drives = self.drives.borrow();
+        drives
+            .iter()
+            .find(|drive| drive.location == *location)
+            .map(|drive| self.name_of_drive(drive))
+    }
+
+    /// The type of a drive listed in This PC.
+    pub fn drive_type(&self, entry: &Entry) -> String {
+        let drives = self.drives.borrow();
+        let drive = drives.iter().find(|drive| self.name_of_drive(drive) == entry.name);
+        let text = match drive.map(|drive| drive.kind) {
+            Some(DriveKind::Local) => Text::DriveLocal,
+            Some(DriveKind::Removable) => Text::DriveRemovable,
+            Some(DriveKind::Network) => Text::DriveNetwork,
+            Some(DriveKind::Optical) => Text::DriveOptical,
+            None => return String::new(),
+        };
+        self.translations.get(text).to_string()
+    }
+
+    /// The location of an entry in a folder.
+    pub fn target_of(&self, folder: &Location, entry: &Entry) -> Location {
+        if *folder == Location::ThisPc {
+            let drives = self.drives.borrow();
+            let drive = drives.iter().find(|drive| self.name_of_drive(drive) == entry.name);
+            return drive.map_or(Location::ThisPc, |drive| drive.location.clone());
+        }
+        folder.child(&entry.name)
+    }
+
+    /// The full path of a place, or its name if it has none.
+    pub fn place_name(&self, location: &Location) -> String {
+        match location.as_path() {
+            Some(path) => path.to_string(),
+            None => self.translations.get(Text::PlaceThisPc).to_string(),
         }
     }
 
-    fn stop_waiting_for_helper(&self) {
-        // SAFETY: the timer belongs to our window.  It may not be running.
-        let _ = unsafe { KillTimer(Some(self.window.get()), HELPER_TIMER) };
+    /// The short name of a place, without the folders leading to it.
+    pub fn short_name(&self, location: &Location) -> String {
+        self.drive_name(location)
+            .or_else(|| location.name().map(str::to_string))
+            .unwrap_or_else(|| self.place_name(location))
     }
 
-    fn helper_reported(&self, message: HelperMessage) {
-        let is_current = self
-            .helper
-            .borrow()
-            .as_ref()
-            .is_some_and(|helper| helper.generation == message.generation);
-        if !is_current {
-            return;
-        }
-        match message.event {
-            Some(Event::Ready) => {
-                self.log.write(&format!(
-                    "Helper ready: {} after Aptus started",
-                    timing::milliseconds(win::time_since_process_start())
-                ));
-                if self.helper_failures.get() == 0 {
-                    self.set_helper_status(Text::HelperReady);
-                }
-                if let Stage::HelperRecovery(started) = self.stage.get() {
-                    self.log.write(&format!(
-                        "Helper recovered from a crash: {}",
-                        timing::milliseconds(started.elapsed())
-                    ));
-                    self.log.write("Finished");
-                    let path = self.log.path().display().to_string();
-                    let values = [("path", path.as_str())];
-                    self.set_status(self.translations.format(Text::StatusMeasured, &values));
-                    self.finish_measuring();
-                } else if self.exit_when_measured {
-                    self.measure();
-                }
-            }
-            Some(Event::MenuShown(preparation)) => {
-                self.stop_waiting_for_helper();
-                self.log.write(&format!(
-                    "Old Windows menu, in the helper: {}",
-                    timing::milliseconds(preparation)
-                ));
-            }
-            Some(Event::MenuClosed) => {
-                self.stop_waiting_for_helper();
-                self.set_helper_status(Text::HelperReady);
-            }
-            Some(Event::Failed(reason)) => {
-                self.stop_waiting_for_helper();
-                self.log.write(&format!("Helper reported a problem: {reason}"));
-                // Never fail silently: the user is waiting for something.
-                let values = [("reason", reason.as_str())];
-                self.set_status(self.translations.format(Text::HelperProblem, &values));
-            }
-            None => self.replace_helper("exited unexpectedly"),
-        }
+    pub fn tab_title(&self, tab: &Tab) -> String {
+        tab.custom_name.clone().unwrap_or_else(|| self.short_name(&tab.pane().location))
     }
 
-    fn replace_helper(&self, reason: &str) {
-        self.stop_waiting_for_helper();
-        self.log.write(&format!("Helper {reason}"));
-        let failures = self.helper_failures.get() + 1;
-        self.helper_failures.set(failures);
-        if failures > HELPER_MAX_FAILURES {
-            drop(self.helper.replace(None));
-            self.set_helper_status(Text::HelperStopped);
+    // ----- Going places -----
+
+    pub fn navigate(&self, location: Location) {
+        self.change(|session| {
+            session.open(location);
+        });
+    }
+
+    /// Goes to whatever was typed in the address box.
+    pub fn open_typed_address(&self) {
+        let text = win::text_of_control(self.address.get());
+        let this_pc = self.translations.get(Text::PlaceThisPc);
+        let location = if text.trim().eq_ignore_ascii_case(this_pc) {
+            Some(Location::ThisPc)
         } else {
-            self.start_helper();
-            self.set_helper_status(Text::HelperRestarted);
-        }
-    }
-
-    // ----- Files -----
-
-    /// The path on a row, or `None` for headings and made-up rows.
-    fn path_of_row(&self, row: usize) -> Option<PathBuf> {
-        let folder = self.folder.borrow();
-        let files = self.files.borrow();
-        Some(folder.as_ref()?.join(&files.entry_at(row)?.name))
-    }
-
-    fn selected_path(&self) -> Option<PathBuf> {
-        let row = send(self.list.get(), LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
-        if row < 0 {
-            // With nothing selected, the menu applies to the folder itself.
-            return self.folder.borrow().clone();
-        }
-        self.path_of_row(row as usize)
-    }
-
-    fn open_path(&self, path: PathBuf) {
-        // Checking the listing, not the disk, avoids waiting for the network.
-        let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
-        let is_folder = {
-            let files = self.files.borrow();
-            let row = send(self.list.get(), LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
-            usize::try_from(row)
-                .ok()
-                .and_then(|row| files.entry_at(row))
-                .is_none_or(|entry| entry.is_folder && (Some(&entry.name) == name.as_ref()))
+            typed_location(&text)
         };
-        if is_folder {
-            self.open_folder(path);
-        } else {
-            self.ask_helper(&Request::Open { path: path.to_string_lossy().into_owned() });
+        match location {
+            Some(location) => self.navigate(location),
+            None => self.show_address(),
+        }
+        self.focus_list();
+    }
+
+    /// Opens folders and files: folders in Aptus, files in their own program.
+    pub fn open_items(&self, items: Vec<(Location, Entry)>) {
+        let (folders, files): (Vec<_>, Vec<_>) =
+            items.into_iter().partition(|(_, entry)| entry.is_folder);
+        for (location, _) in files {
+            self.open_with_helper(&location);
+        }
+        match folders.as_slice() {
+            [] => {}
+            [(folder, _)] => self.navigate(folder.clone()),
+            _ => self.open_in_new_tabs(folders.into_iter().map(|(folder, _)| folder).collect()),
         }
     }
 
-    // ----- Our own right-click menu -----
-
-    unsafe fn show_menu(&self, mut position: POINT) {
-        // The keyboard's menu key gives no position, so use the list's corner.
-        if (position.x == -1) && (position.y == -1) {
-            position = POINT { x: self.scale(40), y: self.scale(40) };
-            let _ = ClientToScreen(self.list.get(), &mut position);
+    pub fn open_in_new_tabs(&self, folders: Vec<Location>) {
+        if !folders.is_empty() {
+            self.change(|session| {
+                for folder in folders {
+                    session.open_in_new_tab(folder);
+                }
+            });
         }
-        let Some(path) = self.selected_path() else {
+    }
+
+    /// Opens a file in the helper, because the program that handles it may
+    /// involve someone else's extension.
+    fn open_with_helper(&self, location: &Location) {
+        if let Some(path) = location.as_path() {
+            self.ask_helper(&Request::Open { path: path.to_string() });
+        }
+    }
+
+    fn open_in_explorer(&self, location: &Location) {
+        let mut explorer = std::process::Command::new("explorer.exe");
+        if let Some(path) = location.as_path() {
+            // Explorer has its own rules for quotation marks.
+            explorer.raw_arg(format!("\"{path}\""));
+        }
+        if let Err(error) = explorer.spawn() {
+            let reason = error.to_string();
+            self.tell(self.translations.format(Text::StatusHelperProblem, &[("reason", &reason)]));
+        }
+    }
+
+    pub fn close_tab(&self, index: usize) {
+        self.change(|session| {
+            session.close(index);
+        });
+        self.forget_unused_folders();
+    }
+
+    // ----- Messages to the user -----
+
+    /// Shows a message in the status bar until the user does something else.
+    pub fn tell(&self, message: String) {
+        self.message.replace(Some(message));
+        self.repaint_chrome();
+    }
+
+    // ----- Commands -----
+
+    pub fn command_text(&self, command: Command) -> String {
+        let is_locked = self.session.borrow().tab().locked;
+        if (command == Command::LockTab) && is_locked {
+            return self.translations.get(Text::UnlockTab).to_string();
+        }
+        self.translations.command(command).to_string()
+    }
+
+    /// The toolbar's buttons, and whether each shows its name.
+    pub fn toolbar_commands(&self) -> &'static [(Command, bool)] {
+        &[(Command::Back, false), (Command::Forward, false), (Command::Up, false)]
+    }
+
+    /// The icon shown beside a toolbar button's name.
+    pub fn command_icon(&self, _command: Command) -> Option<i32> {
+        None
+    }
+
+    pub fn command_state(&self, command: Command) -> CommandState {
+        let session = self.session.borrow();
+        let tab = session.tab();
+        let pane = tab.pane();
+        let layout = self.layout.borrow();
+        let is_enabled = match command {
+            Command::Back => !pane.back.is_empty(),
+            Command::Forward => !pane.forward.is_empty(),
+            Command::Up => pane.location.parent().is_some(),
+            Command::CloseTab => (!tab.locked) && (session.tabs().len() > 1),
+            Command::UndoCloseTab => session.can_undo_close(),
+            _ => true,
+        };
+        let is_checked = match command {
+            Command::ShowHidden => layout.show_hidden,
+            Command::DarkMode => layout.dark,
+            Command::SortByName => pane.sort.key == SortKey::Name,
+            Command::SortByModified => pane.sort.key == SortKey::Modified,
+            Command::SortByType => pane.sort.key == SortKey::Type,
+            Command::SortBySize => pane.sort.key == SortKey::Size,
+            Command::SortDescending => pane.sort.descending,
+            Command::GroupByNone => pane.grouping == Grouping::None,
+            Command::GroupByType => pane.grouping == Grouping::ByType,
+            _ => false,
+        };
+        CommandState { is_enabled, is_checked }
+    }
+
+    fn sort_by(&self, key: SortKey) {
+        self.change(|session| session.tab_mut().pane_mut().sort.key = key);
+    }
+
+    fn group_by(&self, grouping: Grouping) {
+        self.change(|session| session.tab_mut().pane_mut().grouping = grouping);
+    }
+
+    /// Does what the user asked for.
+    pub fn run(&self, command: Command) {
+        if !self.command_state(command).is_enabled {
             return;
-        };
-        self.menu_started.set(Some(Instant::now()));
-        let Ok(menu) = CreatePopupMenu() else {
-            return;
-        };
-        for index in 0..MENU_ITEMS.len() {
-            // The item's position is passed back when it needs drawing.
-            let data = PCWSTR(index as *const u16);
-            let _ = AppendMenuW(menu, MF_OWNERDRAW, FIRST_MENU_ITEM + index, data);
         }
-        let info = MENUINFO {
-            cbSize: std::mem::size_of::<MENUINFO>() as u32,
-            fMask: MIM_BACKGROUND,
-            hbrBack: self.theme().panel,
-            ..Default::default()
-        };
-        let _ = SetMenuInfo(menu, &info);
-        let chosen = TrackPopupMenuEx(
-            menu,
-            (TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
-            position.x,
-            position.y,
-            self.window.get(),
-            None,
-        )
-        .0 as usize;
-        let _ = DestroyMenu(menu);
-        match chosen.checked_sub(FIRST_MENU_ITEM).and_then(|index| MENU_ITEMS.get(index)) {
-            Some(Text::MenuOpen) => self.open_path(path),
-            Some(Text::MenuCopyPath) => self.copy_text(&format!("\"{}\"", path.display())),
-            Some(Text::MenuMore) => {
-                let path = path.to_string_lossy().into_owned();
-                self.ask_helper(&Request::ShowMenu { x: position.x, y: position.y, path });
+        let here = self.session.borrow().tab().pane().location.clone();
+        let active = self.session.borrow().active_index();
+        match command {
+            Command::NewTab => self.change(|session| session.open_in_new_tab(here)),
+            Command::CloseTab => self.close_tab(active),
+            Command::UndoCloseTab => self.change(|session| {
+                session.undo_close();
+            }),
+            Command::RenameTab => self.start_renaming_tab(),
+            Command::LockTab => self.change(|session| {
+                let tab = session.tab_mut();
+                tab.locked = !tab.locked;
+            }),
+            Command::NextTab => self.change(|session| session.activate_neighbour(true)),
+            Command::PreviousTab => self.change(|session| session.activate_neighbour(false)),
+            Command::OpenInExplorer => self.open_in_explorer(&here),
+            Command::Exit => {
+                // SAFETY: the window is ours.
+                let _ = unsafe {
+                    PostMessageW(Some(self.window.get()), WM_CLOSE, WPARAM(0), LPARAM(0))
+                };
             }
-            _ => {}
-        }
-    }
-
-    unsafe fn copy_text(&self, text: &str) {
-        let text = wide(text);
-        if OpenClipboard(Some(self.window.get())).is_err() {
-            return;
-        }
-        let _ = EmptyClipboard();
-        if let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of_val(text.as_slice())) {
-            let target = GlobalLock(memory) as *mut u16;
-            if !target.is_null() {
-                std::ptr::copy_nonoverlapping(text.as_ptr(), target, text.len());
-                let _ = GlobalUnlock(memory);
-                // The clipboard now owns the memory.
-                let _ = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(memory.0)));
+            Command::Back => self.change(|session| {
+                session.step(Step::Back);
+            }),
+            Command::Forward => self.change(|session| {
+                session.step(Step::Forward);
+            }),
+            Command::Up => self.change(|session| {
+                session.up();
+            }),
+            Command::Refresh => self.show(),
+            Command::EditAddress => {
+                // SAFETY: the control is ours.
+                let _ = unsafe { SetFocus(Some(self.address.get())) };
+                send(self.address.get(), EM_SETSEL, 0, -1);
+            }
+            Command::SelectAll => self.select_all(),
+            Command::ShowHidden => {
+                let show_hidden = !self.layout.borrow().show_hidden;
+                self.layout.borrow_mut().show_hidden = show_hidden;
+                self.change(|_| {});
+            }
+            Command::DarkMode => {
+                let dark = !self.layout.borrow().dark;
+                self.layout.borrow_mut().dark = dark;
+                self.theme.replace(Rc::new(Theme::new(dark)));
+                self.apply_theme();
+                self.save_soon();
+            }
+            Command::SortByName => self.sort_by(SortKey::Name),
+            Command::SortByModified => self.sort_by(SortKey::Modified),
+            Command::SortByType => self.sort_by(SortKey::Type),
+            Command::SortBySize => self.sort_by(SortKey::Size),
+            Command::SortDescending => self.change(|session| {
+                let sort = &mut session.tab_mut().pane_mut().sort;
+                sort.descending = !sort.descending;
+            }),
+            Command::GroupByNone => self.group_by(Grouping::None),
+            Command::GroupByType => self.group_by(Grouping::ByType),
+            Command::Open => self.open_items(self.selection()),
+            Command::OpenInNewTab => {
+                let folders = self.selection().into_iter().filter(|(_, entry)| entry.is_folder);
+                self.open_in_new_tabs(folders.map(|(folder, _)| folder).collect());
+            }
+            Command::CopyAsPath => {
+                let selection = self.selection();
+                let places = if selection.is_empty() {
+                    vec![here]
+                } else {
+                    selection.into_iter().map(|(location, _)| location).collect()
+                };
+                let paths: Vec<String> = places
+                    .iter()
+                    .filter_map(Location::as_path)
+                    .map(|path| format!("\"{path}\""))
+                    .collect();
+                clipboard::copy_text(self.window.get(), &paths.join("\r\n"));
+            }
+            Command::ShowMoreOptions => {
+                // With nothing selected, the menu is for the folder itself.
+                let target = self.selection().first().map_or(here, |(target, _)| target.clone());
+                if let Some(path) = target.as_path() {
+                    let POINT { x, y } = self.menu_position.get();
+                    self.ask_helper(&Request::ShowMenu { x, y, path: path.to_string() });
+                }
             }
         }
-        let _ = CloseClipboard();
     }
 
-    // ----- Drawing -----
+    // ----- Renaming a tab -----
 
-    unsafe fn paint(&self) {
-        let (theme, fonts) = (self.theme(), self.fonts());
-        let mut paint = PAINTSTRUCT::default();
-        let dc = BeginPaint(self.window.get(), &mut paint);
-        let mut area = RECT::default();
-        let _ = GetClientRect(self.window.get(), &mut area);
-
-        // The bar behind the path box and buttons.
-        let bar = RECT { bottom: self.scale(BAR_HEIGHT), ..area };
-        step("main window: filling");
-        FillRect(dc, &bar, theme.panel);
-
-        let mut status = RECT { top: area.bottom - self.scale(STATUS_HEIGHT), ..area };
-        FillRect(dc, &status, theme.panel);
-        status.left += self.scale(8);
-        status.right -= self.scale(8);
-        let format = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
-        step("main window: drawing the helper status");
-        let helper = self.translations.get(self.helper_status.get());
-        draw_text(dc, helper, fonts.regular, theme.colours.faint_text, status, format | DT_RIGHT);
-        // Leave room for the helper's status on the right.
-        status.right -= self.scale(260);
-        step("main window: drawing the main status");
-        let text = self.status.borrow().clone();
-        draw_text(dc, &text, fonts.regular, theme.colours.text, status, format | DT_END_ELLIPSIS);
-        let _ = EndPaint(self.window.get(), &paint);
-        step("main window: painted");
-    }
-
-    unsafe fn draw_item(&self, item: &DRAWITEMSTRUCT) {
-        step("drawing a button");
-        let (theme, fonts) = (self.theme(), self.fonts());
-        let mut area = item.rcItem;
-        let is_selected = (item.itemState.0 & ODS_SELECTED.0) != 0;
-        if item.CtlType == ODT_MENU {
-            let Some(text) = MENU_ITEMS.get(item.itemData) else {
+    fn start_renaming_tab(&self) {
+        self.finish_renaming_tab(false);
+        let index = self.session.borrow().active_index();
+        let title = self.tab_title(self.session.borrow().tab());
+        let Some(area) = self.tab_area(index) else {
+            return;
+        };
+        // SAFETY: the control is created, filled and focused here, and
+        // destroyed by `finish_renaming_tab`.
+        unsafe {
+            let style = (ES_AUTOHSCROLL as u32) | WS_BORDER.0 | WS_VISIBLE.0;
+            let Ok(edit) = self.create_child(w!("EDIT"), style) else {
                 return;
             };
-            FillRect(item.hDC, &area, if is_selected { theme.hover } else { theme.panel });
-            area.left += self.scale(16);
-            // The first item is what a double-click does, so it is bold.
-            let font = if item.itemData == 0 { fonts.bold } else { fonts.regular };
-            let format = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
-            let text = self.translations.get(*text);
-            draw_text(item.hDC, text, font, theme.colours.text, area, format);
-        } else if item.CtlType == ODT_BUTTON {
-            let index = (item.CtlID as usize).wrapping_sub(FIRST_BUTTON);
-            let Some(button) = BUTTONS.get(index) else {
-                return;
-            };
-            let is_on = match button {
-                Text::ButtonGroup => self.grouping.get() != Grouping::None,
-                Text::ButtonDark => theme.is_dark,
-                _ => false,
-            };
-            let fill = if is_on || is_selected { theme.selection } else { theme.background };
-            FillRect(item.hDC, &area, fill);
-            FrameRect(item.hDC, &area, theme.line);
-            let format = DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX;
-            let text = self.translations.get(*button);
-            draw_text(item.hDC, text, fonts.regular, theme.colours.text, area, format);
+            let (width, height) = (area.right - area.left, area.bottom - area.top);
+            let width = width.max(self.scale(160));
+            let _ = SetWindowPos(
+                edit,
+                Some(HWND_TOP),
+                area.left,
+                area.top,
+                width,
+                height,
+                SWP_SHOWWINDOW,
+            );
+            send(edit, WM_SETFONT, self.fonts().regular.0 as usize, 1);
+            let title = wide(&title);
+            send(edit, WM_SETTEXT, 0, title.as_ptr() as isize);
+            send(edit, EM_SETSEL, 0, -1);
+            self.tab_name.set(edit);
+            let _ = SetFocus(Some(edit));
         }
     }
 
-    fn measure_item(&self, item: &mut MEASUREITEMSTRUCT) {
-        item.itemWidth = self.scale(180) as u32;
-        item.itemHeight = self.scale(24) as u32;
-    }
-
-    fn heading_text(&self, kind: &GroupKind, count: usize) -> String {
-        let count = format::count(count as u64);
-        match kind {
-            GroupKind::Folders => {
-                self.translations.format(Text::GroupFolders, &[("count", &count)])
-            }
-            GroupKind::WithoutExtension => {
-                self.translations.format(Text::GroupPlain, &[("count", &count)])
-            }
-            GroupKind::Extension(extension) => {
-                let extension = extension.to_uppercase();
-                let values = [("extension", extension.as_str()), ("count", count.as_str())];
-                self.translations.format(Text::GroupExtension, &values)
-            }
-        }
-    }
-
-    /// Draws group headings; Windows draws ordinary rows.
-    unsafe fn custom_draw_list(&self, draw: &NMLVCUSTOMDRAW) -> u32 {
-        if is_skipped(Part::ListDrawing) {
-            return CDRF_DODEFAULT;
-        }
-        if draw.nmcd.dwDrawStage == CDDS_PREPAINT {
-            return CDRF_NOTIFYITEMDRAW;
-        }
-        if draw.nmcd.dwDrawStage != CDDS_ITEMPREPAINT {
-            return CDRF_DODEFAULT;
-        }
-        let row = draw.nmcd.dwItemSpec;
-        let text = match self.files.borrow().row(row) {
-            Some(Row::Heading { kind, count }) => self.heading_text(kind, *count),
-            _ => return CDRF_DODEFAULT,
-        };
-        let (theme, fonts) = (self.theme(), self.fonts());
-        // `left` says which rectangle is wanted before the call.
-        let mut area = RECT { left: LVIR_BOUNDS as i32, ..Default::default() };
-        send(self.list.get(), LVM_GETITEMRECT, row, &mut area as *mut _ as isize);
-        let mut client = RECT::default();
-        let _ = GetClientRect(self.list.get(), &mut client);
-        area.right = client.right;
-        FillRect(draw.nmcd.hdc, &area, theme.background);
-        let line = RECT { top: area.bottom - 1, ..area };
-        FillRect(draw.nmcd.hdc, &line, theme.line);
-        area.left += self.scale(6);
-        let format = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
-        draw_text(draw.nmcd.hdc, &text, fonts.bold, theme.colours.heading, area, format);
-        CDRF_SKIPDEFAULT
-    }
-
-    /// Draws the column headers, which have no reliable dark appearance.
-    unsafe fn custom_draw_header(&self, draw: &NMCUSTOMDRAW) -> u32 {
-        if is_skipped(Part::ListDrawing) {
-            return CDRF_DODEFAULT;
-        }
-        step("drawing a column header");
-        let theme = self.theme();
-        if draw.dwDrawStage == CDDS_PREPAINT {
-            return CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT;
-        }
-        if draw.dwDrawStage == CDDS_POSTPAINT {
-            // Windows fills the space beyond the last column in its own
-            // colour after drawing the items, so cover that at the end.
-            let mut area = RECT::default();
-            let _ = GetClientRect(draw.hdr.hwndFrom, &mut area);
-            let mut last = RECT::default();
-            let last_column = COLUMNS.len() - 1;
-            send(draw.hdr.hwndFrom, HDM_GETITEMRECT, last_column, &mut last as *mut _ as isize);
-            area.left = last.right;
-            FillRect(draw.hdc, &area, theme.background);
-            return CDRF_DODEFAULT;
-        }
-        if draw.dwDrawStage != CDDS_ITEMPREPAINT {
-            return CDRF_DODEFAULT;
-        }
-        let Some((text, _)) = COLUMNS.get(draw.dwItemSpec) else {
-            return CDRF_DODEFAULT;
-        };
-        let mut area = draw.rc;
-        FillRect(draw.hdc, &area, theme.background);
-        FillRect(draw.hdc, &RECT { left: area.right - 1, ..area }, theme.line);
-        FillRect(draw.hdc, &RECT { top: area.bottom - 1, ..area }, theme.line);
-        area.left += self.scale(6);
-        area.right -= self.scale(6);
-        let alignment = if draw.dwItemSpec == SIZE_COLUMN { DT_RIGHT } else { DT_LEFT };
-        let format = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | alignment;
-        let text = self.translations.get(*text);
-        let font = self.fonts().regular;
-        draw_text(draw.hdc, text, font, theme.colours.faint_text, area, format);
-        CDRF_SKIPDEFAULT
-    }
-
-    // ----- Messages from the list -----
-
-    /// Supplies the text and icon of a row that is about to be drawn.
-    unsafe fn fill_row(&self, info: &mut NMLVDISPINFOW) {
-        let item = &mut info.item;
-        // Copy what is needed, so that nothing is borrowed during the lookups.
-        let entry: Option<Entry> = self.files.borrow().entry_at(item.iItem as usize).cloned();
-        if item.mask.contains(LVIF_IMAGE) {
-            item.iImage = entry.as_ref().map_or(I_IMAGENONE, |entry| self.types.get(entry).icon);
-        }
-        if item.mask.contains(LVIF_TEXT) && (item.cchTextMax > 0) {
-            let text = entry.map_or(String::new(), |entry| self.cell_text(&entry, item.iSubItem));
-            write_text(&text, item.pszText, item.cchTextMax as usize);
-        }
-    }
-
-    fn cell_text(&self, entry: &Entry, column: i32) -> String {
-        match COLUMNS.get(column as usize).map(|(text, _)| *text) {
-            Some(Text::ColumnName) => entry.name.clone(),
-            Some(Text::ColumnModified) => entry.modified.map_or(String::new(), files::format_date),
-            Some(Text::ColumnType) => self.types.get(entry).description,
-            Some(Text::ColumnSize) if (!entry.is_folder) => format::size(entry.size),
-            _ => String::new(),
-        }
-    }
-
-    unsafe fn notified(&self, lparam: LPARAM) -> LRESULT {
-        let header = &*(lparam.0 as *const NMHDR);
-        if header.hwndFrom != self.list.get() {
-            return HANDLED;
-        }
-        match header.code {
-            LVN_GETDISPINFOW => self.fill_row(&mut *(lparam.0 as *mut NMLVDISPINFOW)),
-            // Finding by typing is not implemented; zero would mean "row 0".
-            LVN_ODFINDITEMW => return LRESULT(-1),
-            NM_CUSTOMDRAW => {
-                let result = self.custom_draw_list(&*(lparam.0 as *const NMLVCUSTOMDRAW));
-                return LRESULT(result as isize);
-            }
-            LVN_ITEMCHANGED => {
-                let change = std::ptr::read_unaligned(lparam.0 as *const NMLISTVIEW);
-                let gained = change.uNewState & (!change.uOldState);
-                let wanted = LVIS_FOCUSED.0 | LVIS_SELECTED.0;
-                let is_heading = usize::try_from(change.iItem)
-                    .is_ok_and(|row| self.files.borrow().is_heading(row));
-                if is_heading && ((gained & wanted) != 0) {
-                    let row = WPARAM(change.iItem as usize);
-                    let window = Some(self.window.get());
-                    let _ = PostMessageW(window, WM_SKIP_HEADING, row, LPARAM(0));
-                }
-            }
-            LVN_ITEMACTIVATE => {
-                let activated = std::ptr::read_unaligned(lparam.0 as *const NMITEMACTIVATE);
-                let path =
-                    usize::try_from(activated.iItem).ok().and_then(|row| self.path_of_row(row));
-                if let Some(path) = path {
-                    self.open_path(path);
-                }
-            }
-            _ => {}
-        }
-        HANDLED
-    }
-
-    /// Moves the selection from a heading to the next file in the direction
-    /// the user was going.
-    unsafe fn skip_heading(&self, heading: usize) {
-        // Focus and selection each cause a message, so only act on the first.
-        let state = send(
-            self.list.get(),
-            LVM_GETITEMSTATE,
-            heading,
-            (LVIS_FOCUSED.0 | LVIS_SELECTED.0) as isize,
-        );
-        if state == 0 {
+    /// Ends renaming.  An empty name goes back to following the folder.
+    pub fn finish_renaming_tab(&self, accept: bool) {
+        let edit = self.tab_name.take();
+        if edit.is_invalid() {
             return;
         }
-        let going_up = GetKeyState(VK_UP.0 as i32) < 0;
-        let direction = if going_up { Direction::Up } else { Direction::Down };
-        self.set_row_state(heading, 0);
-        let target = self.files.borrow().nearest_entry_row(heading, direction);
-        if let Some(target) = target {
-            self.set_row_state(target, LVIS_FOCUSED.0 | LVIS_SELECTED.0);
-            send(self.list.get(), LVM_ENSUREVISIBLE, target, 0);
+        let name = win::text_of_control(edit).trim().to_string();
+        // SAFETY: the control is ours and is no longer referred to.
+        let _ = unsafe { DestroyWindow(edit) };
+        if accept {
+            self.change(|session| {
+                let is_custom =
+                    (!name.is_empty()) && (name != self.short_name(&session.tab().pane().location));
+                session.tab_mut().custom_name = is_custom.then_some(name);
+            });
+        }
+        self.focus_list();
+    }
+
+    // ----- Saving -----
+
+    /// Saves everything shortly.
+    pub fn save_soon(&self) {
+        // SAFETY: the timer belongs to our window.
+        unsafe { SetTimer(Some(self.window.get()), SAVE_TIMER, SAVE_DELAY_MS, None) };
+    }
+
+    fn state_text(&self) -> Option<String> {
+        let state =
+            State { layout: self.layout.borrow().clone(), session: self.session.borrow().clone() };
+        state.to_text().map_err(|error| log::write(&format!("Could not save: {error}"))).ok()
+    }
+
+    fn save_in_background(&self) {
+        // SAFETY: the timer belongs to our window.
+        let _ = unsafe { KillTimer(Some(self.window.get()), SAVE_TIMER) };
+        if let Some(text) = self.state_text() {
+            self.io().start(Job::Save { path: self.state_file.clone(), text });
         }
     }
-}
 
-/// Converts typed text to a complete path in the standard Windows form.
-fn standard_path(typed: &str) -> Option<PathBuf> {
-    let path = PathBuf::from(windows_path::normalise(typed)?);
-    // This resolves `..` and relative paths without touching the disk.
-    Some(std::path::absolute(&path).unwrap_or(path))
-}
-
-/// Copies text into a fixed-size buffer supplied by Windows.
-unsafe fn write_text(text: &str, target: PWSTR, capacity: usize) {
-    let mut length = 0;
-    for unit in text.encode_utf16().take(capacity - 1) {
-        target.0.add(length).write(unit);
-        length += 1;
+    /// Saves everything before returning, because Aptus is about to end.
+    fn save_finally(&self) {
+        if let Some(text) = self.state_text() {
+            io::save(&self.state_file, &text, true);
+        }
     }
-    target.0.add(length).write(0);
+
+    pub fn state_file(&self) -> &std::path::Path {
+        &self.state_file
+    }
 }
 
-/// Handles messages for the main window.
+/// The position in a mouse message, which may be negative.
+fn position_of(lparam: LPARAM) -> POINT {
+    let part = |shift: u32| ((lparam.0 >> shift) & 0xFFFF) as u16 as i16 as i32;
+    POINT { x: part(0), y: part(16) }
+}
+
 unsafe extern "system" fn window_procedure(
     window: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // Some messages arrive before the window's handle has been stored.
-    let Some(app) = APP.get().filter(|app| app.window.get() == window) else {
+    let Some(app) = APP.get().filter(|app| app.is_main(window)) else {
+        // Messages sent while the window is still being created.
         return DefWindowProcW(window, message, wparam, lparam);
     };
     match message {
-        WM_FOLDER_READ => app.folder_was_read(receive(lparam)),
-        WM_HELPER_EVENT => app.helper_reported(receive(lparam)),
-        WM_MEASURED => app.folders_were_measured(receive(lparam)),
-        WM_SKIP_HEADING => app.skip_heading(wparam.0),
         WM_SIZE => app.arrange(),
         WM_PAINT => app.paint(),
-        // Everything is painted in full, so erasing would only cause flicker.
+        // Everything is painted at once, so erasing first would only flicker.
         WM_ERASEBKGND => return LRESULT(1),
-        WM_NOTIFY => return app.notified(lparam),
-        WM_DRAWITEM => {
-            app.draw_item(&*(lparam.0 as *const DRAWITEMSTRUCT));
-            return LRESULT(1);
+        WM_SETFOCUS => app.focus_list(),
+        WM_MOUSEMOVE => app.mouse_moved(position_of(lparam)),
+        WM_MOUSELEAVE => app.mouse_left(),
+        WM_LBUTTONDOWN => app.mouse_pressed(position_of(lparam)),
+        WM_LBUTTONUP => app.mouse_released(position_of(lparam)),
+        WM_LBUTTONDBLCLK => app.double_clicked(position_of(lparam)),
+        WM_MBUTTONUP => app.middle_clicked(position_of(lparam)),
+        WM_RBUTTONUP => app.right_clicked(position_of(lparam)),
+        WM_NOTIFY => {
+            let header = &*(lparam.0 as *const NMHDR);
+            if let Some(side) = app.side_of(header.hwndFrom) {
+                return app.list_notified(side, lparam);
+            }
         }
-        WM_MEASUREITEM => {
-            app.measure_item(&mut *(lparam.0 as *mut MEASUREITEMSTRUCT));
-            return LRESULT(1);
+        WM_CONTEXTMENU => {
+            let source = HWND(wparam.0 as *mut _);
+            if let Some(side) = app.side_of(source) {
+                app.list_menu(side, position_of(lparam));
+            } else {
+                return DefWindowProcW(window, message, wparam, lparam);
+            }
         }
         WM_CTLCOLOREDIT => {
             let theme = app.theme();
             let dc = HDC(wparam.0 as *mut _);
             SetTextColor(dc, theme.colours.text);
-            SetBkColor(dc, theme.colours.panel);
-            return LRESULT(theme.panel.0 as isize);
+            SetBkColor(dc, theme.colours.background);
+            return LRESULT(theme.background.0 as isize);
         }
         WM_COMMAND => {
-            // The low word is the control and the high word what happened.
-            let (control, event) = (wparam.0 & 0xFFFF, (wparam.0 >> 16) & 0xFFFF);
-            let button = control.checked_sub(FIRST_BUTTON).and_then(|index| BUTTONS.get(index));
-            if let Some(button) = button.filter(|_| event == (BN_CLICKED as usize)) {
-                app.button_pressed(*button);
+            // Clicking elsewhere accepts the new name of a tab.
+            let source = HWND(lparam.0 as *mut _);
+            let notification = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            if (notification == EN_KILLFOCUS) && (source == app.tab_name.get()) {
+                app.finish_renaming_tab(true);
             }
         }
-        WM_CONTEXTMENU if (HWND(wparam.0 as *mut _) == app.list.get()) => {
-            // The position is packed as two signed 16-bit numbers.
-            let x = (lparam.0 & 0xFFFF) as i16 as i32;
-            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            app.show_menu(POINT { x, y });
+        WM_MEASUREITEM => {
+            app.measure_menu_item(&mut *(lparam.0 as *mut MEASUREITEMSTRUCT));
+            return LRESULT(1);
         }
-        // Sent once a menu is on screen and waiting for the user.
-        WM_ENTERIDLE => {
-            if let Some(started) = app.menu_started.take() {
-                let taken: Duration = started.elapsed();
-                app.log.write(&format!("Our own menu: {}", timing::milliseconds(taken)));
+        WM_DRAWITEM => {
+            app.draw_menu_item(&*(lparam.0 as *const DRAWITEMSTRUCT));
+            return LRESULT(1);
+        }
+        WM_MENUCHAR => return app.menu_letter(wparam, lparam),
+        WM_MENUSELECT => app.menu_item_selected(wparam, lparam),
+        WM_ENTERIDLE => app.menu_is_waiting(),
+        WM_SYSCOMMAND if ((wparam.0 & 0xFFF0) == (SC_KEYMENU as usize)) => {
+            // Alt was pressed, perhaps with a letter.  Alt+Space is Windows'.
+            let letter = char::from_u32(lparam.0 as u32).unwrap_or_default();
+            if letter == ' ' {
+                return DefWindowProcW(window, message, wparam, lparam);
+            }
+            if let Some(index) = app.bar_menu_for(letter) {
+                app.show_bar_menu(index);
             }
         }
-        WM_TIMER if (wparam.0 == HELPER_TIMER) => app.replace_helper("stopped responding"),
+        WM_TIMER => match wparam.0 {
+            HELPER_TIMER => app.replace_helper("stopped responding"),
+            SAVE_TIMER => app.save_in_background(),
+            TEST_TIMER => crate::self_test::tick(app),
+            _ => {}
+        },
+        WM_COPYDATA => {
+            // Another copy of Aptus was started, and passes on its folder.
+            let data = &*(lparam.0 as *const COPYDATASTRUCT);
+            if !data.lpData.is_null() {
+                let bytes =
+                    std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize);
+                let text = String::from_utf8_lossy(bytes).into_owned();
+                app.open_in_new_tabs(typed_location(&text).into_iter().collect());
+            }
+            if IsIconic(window).as_bool() {
+                let _ = ShowWindow(window, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(window);
+            return LRESULT(1);
+        }
+        WM_IO_REPLY => app.received(receive::<Reply>(lparam)),
+        WM_HELPER_EVENT => app.helper_reported(receive(lparam)),
+        WM_SKIP_HEADING => app.skip_heading(lparam.0 as usize, wparam.0),
+        WM_RUN_COMMAND => {
+            if let Some(command) = Command::ALL.get(wparam.0) {
+                app.run(*command);
+            }
+        }
+        WM_EXITSIZEMOVE => app.remember_placement(),
         WM_DPICHANGED => {
             app.set_dpi((wparam.0 & 0xFFFF) as u32);
             let area = &*(lparam.0 as *const RECT);
@@ -1160,35 +1138,20 @@ unsafe extern "system" fn window_procedure(
             let flags = SWP_NOZORDER | SWP_NOACTIVATE;
             let _ = SetWindowPos(window, None, area.left, area.top, width, height, flags);
         }
+        // Windows is shutting down, and may end the program after this.
+        WM_ENDSESSION if (wparam.0 != 0) => {
+            app.remember_placement();
+            app.save_finally();
+        }
         WM_DESTROY => {
+            app.remember();
+            app.remember_placement();
+            app.save_finally();
             // End the helper now, rather than leaving it to notice.
-            drop(app.helper.replace(None));
+            app.stop_helper();
             PostQuitMessage(0);
         }
         _ => return DefWindowProcW(window, message, wparam, lparam),
     }
     HANDLED
-}
-
-/// Handles messages for the list, before the list itself.
-///
-/// The column headers send their drawing messages to the list, not to us.
-unsafe extern "system" fn list_procedure(
-    window: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-    _id: usize,
-    _data: usize,
-) -> LRESULT {
-    if message == WM_NOTIFY {
-        let header = &*(lparam.0 as *const NMHDR);
-        if header.code == NM_CUSTOMDRAW {
-            if let Some(app) = APP.get() {
-                let draw = &*(lparam.0 as *const NMCUSTOMDRAW);
-                return LRESULT(app.custom_draw_header(draw) as isize);
-            }
-        }
-    }
-    DefSubclassProc(window, message, wparam, lparam)
 }

@@ -1,7 +1,4 @@
-//! Aptus Explorer for Windows: the M0 prototype.
-//!
-//! The prototype exists to measure speed and to test the riskiest parts of the
-//! design (see `docs/prototype.md`).  It is not yet a usable file explorer.
+//! Aptus Explorer for Windows.
 //!
 //! The same executable runs in two modes: normally, as the main window, and
 //! with a hidden option, as the helper that loads other vendors' extensions.
@@ -12,19 +9,31 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
-mod diagnose;
+mod chrome;
 #[cfg(windows)]
-mod files;
+mod clipboard;
 #[cfg(windows)]
 mod helper_client;
 #[cfg(windows)]
 mod helper_process;
 #[cfg(windows)]
-mod measure;
+mod io;
+#[cfg(windows)]
+mod keyboard;
+#[cfg(windows)]
+mod list;
+#[cfg(windows)]
+mod log;
+#[cfg(windows)]
+mod popup;
+#[cfg(windows)]
+mod self_test;
+#[cfg(windows)]
+mod shell;
+#[cfg(windows)]
+mod single_instance;
 #[cfg(windows)]
 mod theme;
-#[cfg(windows)]
-mod timing_log;
 #[cfg(windows)]
 mod win;
 
@@ -32,34 +41,46 @@ mod win;
 #[cfg(windows)]
 const HELPER_OPTION: &str = "--shell-helper";
 
-/// Takes all the measurements, then exits.  Used by the automated UI test.
+/// Records how long things take in the log.
 #[cfg(windows)]
-const MEASURE_OPTION: &str = "--measure";
+const TIMINGS_OPTION: &str = "--timings";
 
-/// Finds out which part of the program fails on this PC.
+/// Checks the program by operating it, then exits.
 #[cfg(windows)]
-const DIAGNOSE_OPTION: &str = "--diagnose";
+const SELF_TEST_OPTION: &str = "--self-test";
 
 #[cfg(windows)]
 fn main() {
-    let first_argument = std::env::args_os().nth(1);
-    let is_option = |option: &str| first_argument.as_deref() == Some(std::ffi::OsStr::new(option));
+    use app::Options;
 
-    if is_option(HELPER_OPTION) {
+    let arguments: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    let has = |option: &str| arguments.iter().any(|argument| argument == option);
+    if has(HELPER_OPTION) {
         helper_process::run();
         return;
     }
-    diagnose::record_crashes();
-    if is_option(DIAGNOSE_OPTION) {
-        diagnose::run();
-    } else if is_option(diagnose::PROBE_OPTION) {
-        diagnose::start_probe(&std::env::args().nth(2).unwrap_or_default());
-        app::run(None, false);
-    } else if is_option(MEASURE_OPTION) {
-        app::run(None, true);
-    } else {
-        app::run(first_argument.map(std::path::PathBuf::from), false);
+    log::record_crashes();
+    if has(TIMINGS_OPTION) || has(SELF_TEST_OPTION) {
+        log::enable_timings();
     }
+    if has(SELF_TEST_OPTION) {
+        self_test::run();
+        return;
+    }
+    let folders: Vec<_> = arguments
+        .iter()
+        .filter(|argument| !argument.starts_with("--"))
+        .filter_map(|argument| app::typed_location(argument))
+        .collect();
+    // Held until the program ends.
+    let Some(_only) = single_instance::claim(&folders) else {
+        return;
+    };
+    let state_file = win::beside_executable("aptus-state.toml");
+    app::run(Options { folders, state_file, is_self_test: false });
 }
 
 #[cfg(not(windows))]

@@ -4,7 +4,7 @@ Aptus keeps its files next to `aptus.exe` and nowhere else.  It does not use the
 
 ## `aptus-state.toml`
 
-What is remembered between sessions.  Aptus rewrites this file shortly after every change, so edit it only while Aptus is closed.  Deleting it gives a fresh start.
+What is remembered between sessions.  Aptus rewrites this file shortly after every change, so edit it only while Aptus is closed.  To start afresh, delete both it and `aptus-state.toml.backup`.
 
 | Section | Contents |
 | --- | --- |

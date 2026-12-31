@@ -2,6 +2,8 @@
 
 The prototype answers questions about speed and about the riskiest parts of the [design](design.md).  It is not a usable file explorer: it has no tabs, tree, or file operations.  It never changes your files, except through a command you choose from the old Windows menu.
 
+This describes the M0 prototype.  The test buttons and the options `--measure` and `--diagnose` have since been removed; [usage.md](usage.md) describes the current program.
+
 **Outcome: the approach is confirmed.**  On the owner's Windows 11 PC, the prototype met the speed targets that were measured, showed the old Windows menu with real extensions, and kept responding with the network disconnected.  M1 can begin.
 
 ## What to do on Windows

@@ -23,9 +23,10 @@ If the prototype misses the speed targets or either limitation proves unworkable
 ## 2. Structure
 
 - **`aptus-core`**: tabs, history, locking, tree state, sorting, grouping, path completion, menu definitions, configuration and translations.  It has no Windows code, so its tests run on Linux.
-- **`aptus-platform`** (from M1): interfaces for listing and watching folders, icons, file operations and launching programs, with a Windows implementation and a fake one for tests.  The fake can simulate slow, failing and vanishing drives.
-- **`aptus-win`**: the windows, controls and menus.  It contains as little logic as possible.
+- **`aptus-win`**: the windows, controls and menus, and everything that calls Windows.  It contains as little logic as possible.  All disk access is in its `io` module.
 - **Helper mode**: the same executable started with a hidden option, so there is still only one file to copy.  Third-party shell extensions are loaded only here.
+
+The first plan had a third crate, `aptus-platform`, with interfaces for the disk and a fake implementation that could simulate slow and failing drives.  Instead, the decisions about such drives are in the core's `listings` module, which is told what happened rather than calling anything.  Tests can therefore play the part of a failing drive directly, without interfaces that would have only one real user.  If a Linux front end needs shared interfaces, they can be added then.
 
 Aptus and its helper exchange single lines of text through the helper's standard input and output.  Named pipes and COM were the alternatives, but plain pipes need no names or registration, and close by themselves if either side ends, so a failure is noticed immediately.  The helper ends itself on any fault, and is replaced if it takes more than 10 seconds to show a menu.
 
@@ -136,6 +137,14 @@ These were proposed in the requirements review and stand unless the owner object
 **Alternative:** a compact layout with the tabs in the title bar and the menus behind a single button.  It leaves room for about two more rows of files, but Aptus would have to draw its own title bar.
 
 **What follows:** Windows has no documented way to make a menu bar dark, so Aptus will draw the menu bar itself, as it already does for its right-click menu.  That also lets it use the bundled font.
+
+### Drawing and commands
+
+The menu bar, toolbar, tabs and status bar are drawn by one module (`chrome`) onto the main window, so that they share the bundled font and colours.  The file list and address box are Windows controls.
+
+Every action is a `Command` in the core, with an identifier and default shortcuts.  Menus, buttons, shortcuts and the self-test all run the same commands.
+
+A new tab shows the same folder as the current one, on the grounds that the next folder is often nearby.  This PC was the alternative.
 
 ## 10. Milestones
 

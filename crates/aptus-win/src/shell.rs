@@ -1,0 +1,247 @@
+//! What the Windows shell knows: icons, file types, drives and dates.
+
+use aptus_core::file_list::Entry;
+use aptus_core::location::Location;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{FILETIME, NO_ERROR, SYSTEMTIME};
+use windows::Win32::Globalization::{
+    GetDateFormatEx, GetTimeFormatEx, DATE_SHORTDATE, TIME_NOSECONDS,
+};
+use windows::Win32::NetworkManagement::WNet::WNetGetConnectionW;
+use windows::Win32::Storage::FileSystem::{
+    FileTimeToLocalFileTime, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES,
+};
+use windows::Win32::System::Time::FileTimeToSystemTime;
+use windows::Win32::UI::Controls::HIMAGELIST;
+use windows::Win32::UI::Shell::{
+    SHGetFileInfoW, SHFILEINFOW, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_TYPENAME,
+    SHGFI_USEFILEATTRIBUTES,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+
+use crate::win::{pointer, wide};
+
+/// How Windows presents one type of file.
+#[derive(Clone)]
+pub struct TypeInfo {
+    /// Position in the shared Windows icon list.
+    pub icon: i32,
+    /// Description such as "Text Document".
+    pub description: String,
+}
+
+/// Remembers the icon and description for each extension.
+///
+/// Only the extension is looked up, never the file itself.  That keeps it fast
+/// on network drives, but files with their own icons (`.exe`, `.lnk`) get a
+/// general one here.  See [`has_own_icon`] for those.
+#[derive(Default)]
+pub struct TypeCache {
+    known: RefCell<HashMap<(bool, String), TypeInfo>>,
+}
+
+impl TypeCache {
+    pub fn get(&self, entry: &Entry) -> TypeInfo {
+        let key = (entry.is_folder, entry.extension());
+        if let Some(info) = self.known.borrow().get(&key) {
+            return info.clone();
+        }
+        let info = look_up(entry.is_folder, &key.1).0;
+        self.known.borrow_mut().insert(key, info.clone());
+        info
+    }
+
+    /// The width and height of the icons.
+    pub fn icon_size() -> i32 {
+        // SAFETY: the call has no memory safety requirements.
+        unsafe { GetSystemMetrics(SM_CXSMICON) }
+    }
+
+    /// The icon and description used for folders.
+    pub fn folder(&self) -> TypeInfo {
+        self.get(&Entry { is_folder: true, ..Entry::default() })
+    }
+
+    /// The icon list shared by all programs, which must not be destroyed.
+    pub fn image_list() -> HIMAGELIST {
+        look_up(true, "").1
+    }
+}
+
+fn look_up(is_folder: bool, extension: &str) -> (TypeInfo, HIMAGELIST) {
+    let name = wide(&if is_folder { "folder".to_string() } else { format!("file.{extension}") });
+    let attributes = if is_folder { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
+    let mut info = SHFILEINFOW::default();
+    // SAFETY: `name` and `info` are live, and the size matches the structure.
+    let list = unsafe {
+        SHGetFileInfoW(
+            pointer(&name),
+            attributes,
+            Some(&mut info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES,
+        )
+    };
+    // The description is packed in the structure, so copy it before use.
+    let type_name = info.szTypeName;
+    let length = type_name.iter().position(|unit| *unit == 0).unwrap_or(type_name.len());
+    let description = String::from_utf16_lossy(&type_name[..length]);
+    (TypeInfo { icon: info.iIcon, description }, HIMAGELIST(list as isize))
+}
+
+/// Whether files of this type carry their own icon, or point at one.
+pub fn has_own_icon(entry: &Entry) -> bool {
+    matches!(entry.extension().as_str(), "exe" | "lnk" | "ico" | "url" | "scr" | "cur")
+}
+
+/// Reads the icon of one particular file.  This opens the file, and perhaps
+/// another that it points to, so it must run on a background thread.
+pub fn own_icon(path: &str) -> Option<i32> {
+    let name = wide(path);
+    let mut info = SHFILEINFOW::default();
+    // SAFETY: `name` and `info` are live, and the size matches the structure.
+    let result = unsafe {
+        SHGetFileInfoW(
+            pointer(&name),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            Some(&mut info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_SYSICONINDEX | SHGFI_SMALLICON,
+        )
+    };
+    (result != 0).then_some(info.iIcon)
+}
+
+/// The kinds of drive that Windows distinguishes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveKind {
+    Local,
+    Removable,
+    Network,
+    Optical,
+}
+
+/// A drive, as listed in This PC.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Drive {
+    pub location: Location,
+    pub letter: char,
+    pub kind: DriveKind,
+    /// The volume's own name, or a description of a network share.
+    pub label: Option<String>,
+}
+
+/// Lists the drives.  Reading the name of a volume may wait for the hardware,
+/// so this must run on a background thread.  It never contacts a server.
+pub fn drives() -> Vec<Drive> {
+    // The documented results of `GetDriveTypeW`.
+    const REMOVABLE: u32 = 2;
+    const REMOTE: u32 = 4;
+    const CDROM: u32 = 5;
+    // SAFETY: the call has no memory safety requirements.
+    let present = unsafe { GetLogicalDrives() };
+    ('A'..='Z')
+        .enumerate()
+        .filter(|(bit, _)| ((present >> bit) & 1) != 0)
+        .map(|(_, letter)| {
+            let path = format!("{letter}:\\");
+            let text = wide(&path);
+            // SAFETY: the text is live and ends with a zero.
+            let kind = match unsafe { GetDriveTypeW(pointer(&text)) } {
+                REMOVABLE => DriveKind::Removable,
+                REMOTE => DriveKind::Network,
+                CDROM => DriveKind::Optical,
+                _ => DriveKind::Local,
+            };
+            let label =
+                if kind == DriveKind::Network { share_name(letter) } else { volume_name(&path) };
+            Drive { location: Location::Path(path), letter, kind, label }
+        })
+        .collect()
+}
+
+fn volume_name(path: &str) -> Option<String> {
+    let mut name = [0u16; 261];
+    let path = wide(path);
+    // SAFETY: the buffers are live and the slice carries its own length.
+    unsafe { GetVolumeInformationW(pointer(&path), Some(&mut name), None, None, None, None) }
+        .ok()?;
+    Some(text_of(&name)).filter(|name| !name.is_empty())
+}
+
+/// Describes a mapped drive as `share (\\\\server)`.
+fn share_name(letter: char) -> Option<String> {
+    let device = wide(&format!("{letter}:"));
+    let mut name = [0u16; 1024];
+    let mut length = name.len() as u32;
+    // SAFETY: the buffers are live and `length` is the size of `name`.
+    let result = unsafe {
+        WNetGetConnectionW(
+            pointer(&device),
+            Some(windows::core::PWSTR(name.as_mut_ptr())),
+            &mut length,
+        )
+    };
+    if result != NO_ERROR {
+        return None;
+    }
+    let text = text_of(&name);
+    let (server, share) = text.strip_prefix(r"\\")?.split_once('\\')?;
+    Some(format!(r"{share} (\\{server})"))
+}
+
+/// The text in a buffer, up to its terminating zero.
+pub fn text_of(buffer: &[u16]) -> String {
+    let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
+    String::from_utf16_lossy(&buffer[..length])
+}
+
+/// Formats a date in the user's own short format and time zone.
+pub fn format_date(time: SystemTime) -> String {
+    // Windows counts in units of 100 ns from 1601; Rust from 1970.
+    const SECONDS_FROM_1601_TO_1970: u64 = 11_644_473_600;
+    let Ok(since_1970) = time.duration_since(UNIX_EPOCH) else {
+        return String::new();
+    };
+    let ticks = ((since_1970.as_secs() + SECONDS_FROM_1601_TO_1970) * 10_000_000)
+        + u64::from(since_1970.subsec_nanos() / 100);
+    let utc = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let mut local = FILETIME::default();
+    let mut parts = SYSTEMTIME::default();
+    let mut date = [0u16; 64];
+    let mut clock = [0u16; 64];
+    // SAFETY: all buffers are live, and the slices carry their own lengths.
+    let (date_length, clock_length) = unsafe {
+        if FileTimeToLocalFileTime(&utc, &mut local).is_err()
+            || FileTimeToSystemTime(&local, &mut parts).is_err()
+        {
+            return String::new();
+        }
+        (
+            GetDateFormatEx(
+                PCWSTR::null(),
+                DATE_SHORTDATE,
+                Some(&parts),
+                PCWSTR::null(),
+                Some(&mut date),
+                PCWSTR::null(),
+            ),
+            GetTimeFormatEx(
+                PCWSTR::null(),
+                TIME_NOSECONDS,
+                Some(&parts),
+                PCWSTR::null(),
+                Some(&mut clock),
+            ),
+        )
+    };
+    // The lengths include the terminating zero.
+    let text = |buffer: &[u16], length: i32| {
+        String::from_utf16_lossy(&buffer[..(length.max(1) as usize - 1)])
+    };
+    format!("{} {}", text(&date, date_length), text(&clock, clock_length))
+}

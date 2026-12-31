@@ -39,6 +39,37 @@ pub fn size(bytes: u64) -> String {
     format!("{value:.decimals$} {}", UNITS[unit])
 }
 
+/// Shortens a name that is too wide by removing letters before its extension,
+/// so that the extension always stays visible.
+///
+/// `fits` says whether some text is narrow enough.  The name is returned
+/// unchanged if it fits, and at its shortest if nothing does.
+pub fn shorten_name(name: &str, fits: &dyn Fn(&str) -> bool) -> String {
+    if fits(name) {
+        return name.to_string();
+    }
+    // Very long "extensions" are really part of the name.
+    const LONGEST_EXTENSION: usize = 12;
+    let extension = match name.rfind('.') {
+        Some(dot) if (dot > 0) && ((name.len() - dot) <= LONGEST_EXTENSION) => &name[dot..],
+        _ => "",
+    };
+    let stem: Vec<char> = name[..(name.len() - extension.len())].chars().collect();
+    let candidate =
+        |length: usize| format!("{}…{extension}", stem[..length].iter().collect::<String>());
+    // Find the longest that fits by halving the range each time.
+    let (mut shortest, mut longest) = (0, stem.len());
+    while shortest < longest {
+        let middle = (shortest + longest).div_ceil(2);
+        if fits(&candidate(middle)) {
+            shortest = middle;
+        } else {
+            longest = middle - 1;
+        }
+    }
+    candidate(shortest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,5 +91,15 @@ mod tests {
         assert_eq!(size(200 * 1024), "200 KB");
         assert_eq!(size(1023 * 1024), "1.00 MB");
         assert_eq!(size(u64::MAX), "16.0 EB");
+    }
+
+    #[test]
+    fn shortened_names_keep_their_extension() {
+        let within = |limit: usize| move |text: &str| text.chars().count() <= limit;
+        assert_eq!(shorten_name("short.txt", &within(9)), "short.txt");
+        assert_eq!(shorten_name("a rather long name.txt", &within(10)), "a rat….txt");
+        assert_eq!(shorten_name("no extension here", &within(6)), "no ex…");
+        assert_eq!(shorten_name("éééééééé.txt", &within(7)), "éé….txt");
+        assert_eq!(shorten_name("name.txt", &within(0)), "….txt");
     }
 }

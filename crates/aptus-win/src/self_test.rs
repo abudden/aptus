@@ -1,0 +1,269 @@
+//! Checks the program by operating its real window: `aptus.exe --self-test`.
+//!
+//! Everything happens in a new temporary folder, with its own settings, so the
+//! user's files and tabs are not touched.  Results go to `aptus-log.txt`, and
+//! the exit code says whether everything passed.
+
+use aptus_core::command::Command;
+use aptus_core::helper_protocol::Request;
+use aptus_core::listings::Failure;
+use aptus_core::location::Location;
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, SetTimer};
+
+use crate::app::{App, Options, TEST_TIMER};
+use crate::log;
+
+/// How often to look whether a step has had its effect.
+const INTERVAL_MS: u32 = 20;
+const TIME_LIMIT: Duration = Duration::from_secs(20);
+
+/// One thing to do, and what must become true as a result.
+struct Check {
+    name: &'static str,
+    act: fn(&App, &Path),
+    expect: fn(&App, &Path) -> bool,
+}
+
+/// Progress through the checks.
+struct Progress {
+    folder: PathBuf,
+    next: Cell<usize>,
+    /// When the current step was performed, if it has been.
+    started: Cell<Option<Instant>>,
+    has_passed: Cell<bool>,
+}
+
+thread_local! {
+    static PROGRESS: RefCell<Option<&'static Progress>> = const { RefCell::new(None) };
+}
+
+fn here(app: &App) -> Location {
+    app.session.borrow().tab().pane().location.clone()
+}
+
+fn at(folder: &Path, name: &str) -> Location {
+    Location::Path(folder.join(name).to_string_lossy().into_owned())
+}
+
+fn is_at(app: &App, folder: &Path, name: &str) -> bool {
+    here(app) == at(folder, name)
+}
+
+/// The names shown on the active side, headings excluded.
+fn names(app: &App) -> Vec<String> {
+    app.shown_names(app.active_side())
+}
+
+const CHECKS: &[Check] = &[
+    Check {
+        name: "shows the folder, with numbers in order",
+        act: |app, folder| app.navigate(at(folder, "files")),
+        expect: |app, _| names(app) == ["sub", "file2.txt", "file10.txt", "other.dat"],
+    },
+    Check {
+        name: "sorts by size, largest first",
+        act: |app, _| {
+            app.run(Command::SortBySize);
+            app.run(Command::SortDescending);
+        },
+        expect: |app, _| names(app) == ["sub", "other.dat", "file2.txt", "file10.txt"],
+    },
+    Check {
+        name: "groups by type",
+        act: |app, _| {
+            app.run(Command::SortDescending);
+            app.run(Command::SortByName);
+            app.run(Command::GroupByType);
+        },
+        expect: |app, _| {
+            (names(app) == ["sub", "other.dat", "file2.txt", "file10.txt"])
+                && (app.row_count(app.active_side()) == 7)
+        },
+    },
+    Check {
+        name: "opens a selected folder",
+        act: |app, _| {
+            app.run(Command::GroupByNone);
+            app.select_names(&["sub"]);
+            app.run(Command::Open);
+        },
+        expect: |app, folder| is_at(app, folder, r"files\sub") && (names(app) == ["inside.txt"]),
+    },
+    Check {
+        name: "goes up and selects the folder just left",
+        act: |app, _| app.run(Command::Up),
+        expect: |app, folder| {
+            let selected = app.selection();
+            is_at(app, folder, "files") && (selected.len() == 1) && (selected[0].1.name == "sub")
+        },
+    },
+    Check {
+        name: "goes back",
+        act: |app, _| app.run(Command::Back),
+        expect: |app, folder| is_at(app, folder, r"files\sub"),
+    },
+    Check {
+        name: "a locked tab keeps its folder",
+        act: |app, folder| {
+            app.run(Command::LockTab);
+            app.navigate(at(folder, "files"));
+        },
+        expect: |app, folder| {
+            let session = app.session.borrow();
+            (session.active_index() == 1)
+                && (session.tabs().len() == 2)
+                && (session.tabs()[0].pane().location == at(folder, r"files\sub"))
+        },
+    },
+    Check {
+        name: "a locked tab cannot be closed",
+        act: |app, _| app.close_tab(0),
+        expect: |app, _| app.session.borrow().tabs().len() == 2,
+    },
+    Check {
+        name: "closes a tab and brings it back",
+        act: |app, _| {
+            app.run(Command::CloseTab);
+            app.run(Command::UndoCloseTab);
+        },
+        expect: |app, folder| {
+            (app.session.borrow().tabs().len() == 2) && is_at(app, folder, "files")
+        },
+    },
+    Check {
+        name: "remembers the selection of each tab",
+        act: |app, _| {
+            app.select_names(&["file2.txt", "other.dat"]);
+            app.run(Command::NextTab);
+            app.run(Command::PreviousTab);
+        },
+        expect: |app, _| app.selection().len() == 2,
+    },
+    Check {
+        name: "adds up the selected sizes",
+        act: |_, _| {},
+        expect: |app, _| {
+            let summary = app.summary();
+            (summary.items == 4) && (summary.selected == 2) && (summary.selected_size == 303)
+        },
+    },
+    Check {
+        name: "says when a folder does not exist",
+        act: |app, folder| app.navigate(at(folder, "nowhere")),
+        expect: |app, _| app.failure_of(&here(app)) == Some(Failure::Missing),
+    },
+    Check {
+        name: "lists the drives",
+        act: |app, _| app.navigate(Location::ThisPc),
+        expect: |app, _| !names(app).is_empty(),
+    },
+    Check {
+        name: "switches to dark mode and back",
+        act: |app, _| app.run(Command::DarkMode),
+        expect: |app, _| {
+            app.run(Command::DarkMode);
+            !app.theme().is_dark
+        },
+    },
+    Check {
+        name: "saves the tabs",
+        act: |app, folder| app.navigate(at(folder, r"files\sub")),
+        expect: |app, _| {
+            let text = fs::read_to_string(app.state_file()).unwrap_or_default();
+            aptus_core::state::State::from_text(&text, Location::ThisPc)
+                .is_some_and(|state| state.session.tab().pane().location == here(app))
+        },
+    },
+    Check { name: "starts the helper", act: |_, _| {}, expect: |app, _| app.helper.is_ready.get() },
+    Check {
+        name: "recovers when the helper crashes",
+        act: |app, _| app.ask_helper(&Request::Crash),
+        expect: |app, _| (app.helper.failures.get() == 1) && app.helper.is_ready.get(),
+    },
+    Check {
+        name: "opens a folder of 10,000 files",
+        act: |app, folder| app.navigate(at(folder, "many")),
+        expect: |app, _| app.summary().items == 10_000,
+    },
+];
+
+/// Creates the files used by the checks.
+fn prepare(folder: &Path) -> std::io::Result<()> {
+    // This fails if the folder exists, so we can never fill, and later
+    // delete, a folder that belongs to something else.
+    fs::create_dir(folder)?;
+    fs::create_dir_all(folder.join(r"files\sub"))?;
+    fs::write(folder.join(r"files\sub\inside.txt"), "x")?;
+    fs::write(folder.join(r"files\file2.txt"), "abc")?;
+    fs::write(folder.join(r"files\file10.txt"), "a")?;
+    fs::write(folder.join(r"files\other.dat"), "x".repeat(300))?;
+    fs::create_dir(folder.join("many"))?;
+    for index in 0..10_000 {
+        fs::File::create(folder.join("many").join(format!("file {index}.txt")))?;
+    }
+    Ok(())
+}
+
+/// Runs every check, then ends the program.
+pub fn run() {
+    let folder = std::env::temp_dir().join(format!("aptus-self-test-{}", std::process::id()));
+    if let Err(error) = prepare(&folder) {
+        log::write(&format!("Self-test FAILED: could not create the test files: {error}"));
+        std::process::exit(1);
+    }
+    let progress: &'static Progress = Box::leak(Box::new(Progress {
+        folder: folder.clone(),
+        next: Cell::new(0),
+        started: Cell::new(None),
+        has_passed: Cell::new(false),
+    }));
+    PROGRESS.set(Some(progress));
+    let state_file = folder.join("aptus-state.toml");
+    crate::app::run(Options { folders: Vec::new(), state_file, is_self_test: true });
+    let _ = fs::remove_dir_all(&folder);
+    let passed = progress.has_passed.get();
+    log::write(if passed { "Self-test passed" } else { "Self-test FAILED" });
+    std::process::exit(if passed { 0 } else { 1 });
+}
+
+/// Begins working through the checks once the window exists.
+pub fn start(app: &App) {
+    // SAFETY: the timer belongs to our window.
+    unsafe { SetTimer(Some(app.window.get()), TEST_TIMER, INTERVAL_MS, None) };
+}
+
+/// Performs the next step, or looks whether the current one has worked.
+pub fn tick(app: &App) {
+    let Some(progress) = PROGRESS.with(|progress| *progress.borrow()) else {
+        return;
+    };
+    let index = progress.next.get();
+    let Some(check) = CHECKS.get(index) else {
+        progress.has_passed.set(true);
+        finish(app);
+        return;
+    };
+    let Some(started) = progress.started.get() else {
+        progress.started.set(Some(Instant::now()));
+        (check.act)(app, &progress.folder);
+        return;
+    };
+    if (check.expect)(app, &progress.folder) {
+        log::timing(&format!("Passed: {}", check.name), started.elapsed());
+        progress.started.set(None);
+        progress.next.set(index + 1);
+    } else if started.elapsed() > TIME_LIMIT {
+        log::write(&format!("FAILED: {}", check.name));
+        log::write(&format!("  At {:?}, showing {:?}", here(app), names(app).iter().take(9)));
+        finish(app);
+    }
+}
+
+fn finish(app: &App) {
+    // SAFETY: the window is ours and this is the thread that made it.
+    let _ = unsafe { DestroyWindow(app.window.get()) };
+}
