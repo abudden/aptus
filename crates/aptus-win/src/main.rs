@@ -1,7 +1,8 @@
 //! Aptus Explorer for Windows.
 //!
-//! The same executable runs in two modes: normally, as the main window, and
-//! with a hidden option, as the helper that loads other vendors' extensions.
+//! The same executable runs in three modes: normally, as the main window, and
+//! with hidden options, as the helper that loads other vendors' extensions, or
+//! to copy, move or delete files.
 
 // Without this, Windows would open a console alongside the window.
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -12,6 +13,8 @@ mod app;
 mod chrome;
 #[cfg(windows)]
 mod clipboard;
+#[cfg(windows)]
+mod drag;
 #[cfg(windows)]
 mod helper_client;
 #[cfg(windows)]
@@ -24,6 +27,10 @@ mod keyboard;
 mod list;
 #[cfg(windows)]
 mod log;
+#[cfg(windows)]
+mod operation_process;
+#[cfg(windows)]
+mod operations;
 #[cfg(windows)]
 mod popup;
 #[cfg(windows)]
@@ -45,6 +52,10 @@ mod win;
 #[cfg(windows)]
 const HELPER_OPTION: &str = "--shell-helper";
 
+/// The hidden option that carries out one file operation.
+#[cfg(windows)]
+const OPERATION_OPTION: &str = "--file-operation";
+
 /// Records how long things take in the log.
 #[cfg(windows)]
 const TIMINGS_OPTION: &str = "--timings";
@@ -64,6 +75,10 @@ fn main() {
     let has = |option: &str| arguments.iter().any(|argument| argument == option);
     if has(HELPER_OPTION) {
         helper_process::run();
+        return;
+    }
+    if has(OPERATION_OPTION) {
+        operation_process::run();
         return;
     }
     log::record_crashes();

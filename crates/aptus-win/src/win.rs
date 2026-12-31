@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, SendMessageW, WM_APP, WM_GETTEXT, WM_GETTEXTLENGTH,
+    PostMessageW, SendMessageW, WM_APP, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
 };
 
 /// Converts text to the zero-terminated UTF-16 that Windows expects.
@@ -99,6 +99,11 @@ pub fn text_of_control(control: HWND) -> String {
     let mut buffer = vec![0u16; length + 1];
     let copied = send(control, WM_GETTEXT, buffer.len(), buffer.as_mut_ptr() as isize);
     String::from_utf16_lossy(&buffer[..(copied.max(0) as usize).min(length)])
+}
+
+pub fn set_text_of_control(control: HWND, text: &str) {
+    let text = wide(text);
+    send(control, WM_SETTEXT, 0, text.as_ptr() as isize);
 }
 
 /// How long ago this process was created, including the time Windows took to

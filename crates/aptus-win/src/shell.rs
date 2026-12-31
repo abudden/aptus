@@ -20,8 +20,9 @@ use windows::Win32::System::Time::FileTimeToSystemTime;
 use windows::Win32::UI::Controls::HIMAGELIST;
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
-    FOLDERID_Videos, SHGetFileInfoW, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY, SHFILEINFOW,
-    SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES,
+    FOLDERID_Videos, SHGetFileInfoW, SHGetKnownFolderPath, SHQueryRecycleBinW, KF_FLAG_DONT_VERIFY,
+    SHFILEINFOW, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES,
+    SHQUERYRBINFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
 
@@ -187,6 +188,27 @@ pub fn known_places() -> Vec<Location> {
         }
     })
     .collect()
+}
+
+/// Whether deleted files can be kept in the Recycle Bin.  Windows has one only
+/// on disks that are permanently attached.
+pub fn has_recycle_bin(location: &Location) -> bool {
+    const FIXED: u32 = 3;
+    location.drive_letter().is_some_and(|letter| {
+        let top = wide(&format!("{letter}:\\"));
+        // SAFETY: the text is live and ends with a zero.
+        unsafe { GetDriveTypeW(pointer(&top)) == FIXED }
+    })
+}
+
+/// How many items are in the Recycle Bin of the drive holding a folder.
+pub fn recycle_bin_count(folder: &Location) -> Option<i64> {
+    let top = wide(&format!("{}:\\", folder.drive_letter()?));
+    let mut information =
+        SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+    // SAFETY: the text and structure are live, and the size is set.
+    unsafe { SHQueryRecycleBinW(pointer(&top), &mut information) }.ok()?;
+    Some(information.i64NumItems)
 }
 
 fn volume_name(path: &str) -> Option<String> {

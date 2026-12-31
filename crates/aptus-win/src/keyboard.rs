@@ -78,7 +78,7 @@ pub fn handle(app: &App, message: &MSG) -> bool {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let code = message.wParam.0 as u16;
             let is_address = message.hwnd == app.address.get();
-            let is_tab_name = message.hwnd == app.tab_name.get();
+            let is_edit = message.hwnd == app.edit.get();
             if is_address && (code == VK_RETURN.0) {
                 app.open_typed_address();
                 return true;
@@ -88,8 +88,8 @@ pub fn handle(app: &App, message: &MSG) -> bool {
                 app.focus_list();
                 return true;
             }
-            if is_tab_name && ((code == VK_RETURN.0) || (code == VK_ESCAPE.0)) {
-                app.finish_renaming_tab(code == VK_RETURN.0);
+            if is_edit && ((code == VK_RETURN.0) || (code == VK_ESCAPE.0)) {
+                app.finish_editing(code == VK_RETURN.0);
                 return true;
             }
             let is_plain = !(is_down(VK_CONTROL) || is_down(VK_SHIFT) || is_down(VK_MENU));
@@ -98,10 +98,13 @@ pub fn handle(app: &App, message: &MSG) -> bool {
                     return true;
                 }
             }
-            match command_for(code, is_address || is_tab_name) {
+            match command_for(code, is_address || is_edit) {
                 Some(command) => {
                     app.alt_was_used.set(is_down(VK_MENU));
-                    app.run(command);
+                    match app.tree_side_of(message.hwnd) {
+                        Some(side) if command.is_for_items() => app.run_in_tree(side, command),
+                        _ => app.run(command),
+                    }
                     true
                 }
                 None => false,

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, SetTimer};
 
 use crate::app::{App, Options, TEST_TIMER};
-use crate::log;
+use crate::{log, shell};
 
 /// How often to look whether a step has had its effect.
 const INTERVAL_MS: u32 = 20;
@@ -38,6 +38,8 @@ struct Progress {
 }
 
 thread_local! {
+    /// How many items were in the Recycle Bin before a check.
+    static BIN_COUNT: Cell<Option<i64>> = const { Cell::new(None) };
     static PROGRESS: RefCell<Option<&'static Progress>> = const { RefCell::new(None) };
 }
 
@@ -224,6 +226,157 @@ const CHECKS: &[Check] = &[
         expect: |app, folder| app.failure_of(&here(app)).is_none() && is_at(app, folder, "nowhere"),
     },
     Check {
+        name: "creates a folder and starts naming it",
+        act: |app, folder| {
+            app.operations.answer.set(Some(true));
+            app.navigate(at(folder, "work"));
+            app.run(Command::NewFolder);
+        },
+        expect: |app, _| (!app.edit.get().is_invalid()) && (names(app).len() == 2),
+    },
+    Check {
+        name: "gives it the name typed",
+        act: |app, _| {
+            crate::win::set_text_of_control(app.edit.get(), "made here");
+            app.finish_editing(true);
+        },
+        expect: |app, _| names(app) == ["made here", "original.txt"],
+    },
+    Check {
+        name: "refuses to rename over another file",
+        act: |app, _| {
+            app.run(Command::NewTextFile);
+        },
+        expect: |app, _| {
+            if (!app.edit.get().is_invalid()) && (names(app).len() == 3) {
+                crate::win::set_text_of_control(app.edit.get(), "original.txt");
+                app.finish_editing(true);
+            }
+            let has_failed = app.message.borrow().is_some();
+            has_failed && (names(app).len() == 3)
+        },
+    },
+    Check {
+        name: "undoes creating the text file",
+        act: |app, _| app.run(Command::Undo),
+        expect: |app, _| names(app) == ["made here", "original.txt"],
+    },
+    Check {
+        name: "copies and pastes a file",
+        act: |app, folder| {
+            app.select_names(&["original.txt"]);
+            app.run(Command::Copy);
+            app.navigate(at(folder, r"work\made here"));
+            app.run(Command::Paste);
+        },
+        expect: |app, folder| {
+            let text = fs::read_to_string(folder.join(r"work\made here\original.txt"));
+            (names(app) == ["original.txt"])
+                && (app.selection().len() == 1)
+                && text.is_ok_and(|text| text == "contents")
+                && folder.join(r"work\original.txt").exists()
+        },
+    },
+    Check {
+        name: "cuts and pastes a file",
+        act: |app, folder| {
+            app.navigate(at(folder, "work"));
+            app.select_names(&["moving.txt"]);
+            let _ = fs::write(folder.join(r"work\moving.txt"), "moved");
+            app.navigate(at(folder, "work"));
+        },
+        expect: |app, folder| {
+            if is_at(app, folder, "work") && names(app).contains(&"moving.txt".to_string()) {
+                app.select_names(&["moving.txt"]);
+                app.run(Command::Cut);
+                app.navigate(at(folder, r"work\made here"));
+                app.run(Command::Paste);
+            }
+            (names(app) == ["moving.txt", "original.txt"])
+                && (!folder.join(r"work\moving.txt").exists())
+        },
+    },
+    Check {
+        name: "undoes the move",
+        act: |app, _| app.run(Command::Undo),
+        expect: |app, folder| {
+            (names(app) == ["original.txt"]) && folder.join(r"work\moving.txt").exists()
+        },
+    },
+    Check {
+        name: "tabs follow a renamed folder",
+        act: |app, folder| {
+            app.run(Command::Up);
+            app.run(Command::LockTab);
+            app.open_in_new_tabs(vec![at(folder, r"work\made here")]);
+            app.run(Command::PreviousTab);
+            app.select_names(&["made here"]);
+            app.run(Command::Rename);
+            crate::win::set_text_of_control(app.edit.get(), "renamed");
+            app.finish_editing(true);
+        },
+        expect: |app, folder| {
+            let session = app.session.borrow();
+            let next = &session.tabs()[session.active_index() + 1];
+            next.pane().location == at(folder, r"work\renamed")
+        },
+    },
+    Check {
+        name: "deletes to the Recycle Bin without asking",
+        act: |app, _| {
+            app.run(Command::LockTab);
+            app.run(Command::NextTab);
+            app.run(Command::CloseTab);
+            app.navigate(Location::ThisPc);
+        },
+        expect: |app, folder| {
+            let bin = || shell::recycle_bin_count(&here(app)).unwrap_or(0);
+            let file = folder.join(r"work\moving.txt");
+            if here(app) == Location::ThisPc {
+                app.navigate(at(folder, "work"));
+                return false;
+            }
+            if file.exists() {
+                if BIN_COUNT.get().is_none() && names(app).contains(&"moving.txt".to_string()) {
+                    BIN_COUNT.set(Some(bin()));
+                    app.operations.questions.set(0);
+                    app.select_names(&["moving.txt"]);
+                    app.run(Command::Delete);
+                }
+                return false;
+            }
+            // Wine does not count what is in its bin.
+            let is_counted = (bin() == 0) || (Some(bin() - 1) == BIN_COUNT.get());
+            is_counted && (app.operations.questions.get() == 0)
+        },
+    },
+    Check {
+        name: "Shift+Delete deletes permanently, asking once",
+        act: |app, _| {
+            BIN_COUNT.set(shell::recycle_bin_count(&here(app)));
+            app.operations.questions.set(0);
+            app.select_names(&["original.txt"]);
+            app.run(Command::DeletePermanently);
+        },
+        expect: |app, folder| {
+            (!folder.join(r"work\original.txt").exists())
+                && (names(app) == ["renamed"])
+                && (shell::recycle_bin_count(&here(app)) == BIN_COUNT.get())
+                && (app.operations.questions.get() == 1)
+        },
+    },
+    Check {
+        name: "does nothing if the answer is no",
+        act: |app, _| {
+            app.operations.answer.set(Some(false));
+            app.select_names(&["renamed"]);
+            app.run(Command::DeletePermanently);
+        },
+        expect: |app, folder| {
+            (app.operations.questions.get() == 2) && folder.join(r"work\renamed").exists()
+        },
+    },
+    Check {
         name: "lists the drives",
         act: |app, _| app.navigate(Location::ThisPc),
         expect: |app, _| !names(app).is_empty(),
@@ -273,14 +426,22 @@ fn prepare(folder: &Path) -> std::io::Result<()> {
     fs::create_dir(folder)?;
     fs::create_dir_all(folder.join(r"files\sub"))?;
     fs::create_dir(folder.join("live"))?;
+    fs::create_dir(folder.join("work"))?;
+    fs::write(folder.join(r"work\original.txt"), "contents")?;
     fs::write(folder.join(r"files\sub\inside.txt"), "x")?;
     fs::write(folder.join(r"files\file2.txt"), "abc")?;
     fs::write(folder.join(r"files\file10.txt"), "a")?;
     fs::write(folder.join(r"files\other.dat"), "x".repeat(300))?;
     fs::create_dir(folder.join("many"))?;
-    for index in 0..10_000 {
-        fs::File::create(folder.join("many").join(format!("file {index}.txt")))?;
-    }
+    // This takes several seconds, so do it while the earlier checks run.
+    let many = folder.join("many");
+    std::thread::spawn(move || {
+        for index in 0..10_000 {
+            if fs::File::create(many.join(format!("file {index}.txt"))).is_err() {
+                return;
+            }
+        }
+    });
     Ok(())
 }
 

@@ -51,6 +51,7 @@ pub fn menu_bar() -> Vec<(Text, Vec<MenuItem>)> {
             Text::MenuFile,
             groups(vec![
                 commands(&[NewTab, CloseTab, UndoCloseTab]),
+                commands(&[NewFolder, NewTextFile]),
                 commands(&[RenameTab, LockTab]),
                 commands(&[OpenInExplorer]),
                 commands(&[Exit]),
@@ -58,7 +59,13 @@ pub fn menu_bar() -> Vec<(Text, Vec<MenuItem>)> {
         ),
         (
             Text::MenuEdit,
-            groups(vec![commands(&[CopyAsPath, SelectAll]), commands(&[EditAddress])]),
+            groups(vec![
+                commands(&[Undo]),
+                commands(&[Cut, Copy, Paste]),
+                commands(&[Delete, DeletePermanently, Rename]),
+                commands(&[CopyAsPath, SelectAll]),
+                commands(&[EditAddress]),
+            ]),
         ),
         (
             Text::MenuView,
@@ -87,6 +94,8 @@ pub fn item_menu() -> Vec<MenuItem> {
     use Command::*;
     groups(vec![
         commands(&[Open, OpenInNewTab]),
+        commands(&[Cut, Copy, Paste]),
+        commands(&[Delete, DeletePermanently, Rename]),
         commands(&[CopyAsPath]),
         commands(&[ShowMoreOptions]),
     ])
@@ -96,7 +105,9 @@ pub fn item_menu() -> Vec<MenuItem> {
 pub fn background_menu() -> Vec<MenuItem> {
     use Command::*;
     groups(vec![
+        commands(&[NewFolder, NewTextFile]),
         vec![sort_by(), group_by()],
+        commands(&[Paste, Undo]),
         commands(&[Refresh]),
         commands(&[OpenInExplorer]),
         commands(&[ShowMoreOptions]),

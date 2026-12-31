@@ -11,6 +11,7 @@ pub mod i18n;
 pub mod listings;
 pub mod location;
 pub mod menu;
+pub mod operation;
 pub mod session;
 pub mod state;
 pub mod store;

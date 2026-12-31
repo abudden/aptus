@@ -6,6 +6,7 @@
 //! A click is turned into a folder once, when the button goes down.  Nothing
 //! that happens afterwards can make it open a different one.
 
+use aptus_core::command::Command;
 use aptus_core::file_list::Entry;
 use aptus_core::listings::Subfolder;
 use aptus_core::location::Location;
@@ -15,12 +16,14 @@ use std::cell::{Cell, RefCell};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app::{App, APP};
+use crate::drag::Spot;
 use crate::io::Job;
 use crate::shell::TypeCache;
 use crate::win::{draw_text, position_of, send, HANDLED};
@@ -42,6 +45,8 @@ pub struct Tree {
     is_seeking: Cell<bool>,
     /// The folder last clicked, for double-clicks.
     clicked: RefCell<Option<Location>>,
+    /// The folder on which the button is being held, and where.
+    pressed: RefCell<Option<(Location, POINT)>>,
 }
 
 impl App {
@@ -190,7 +195,7 @@ impl App {
     // ----- Using it -----
 
     /// Opens or closes a folder in the tree, without going there.
-    fn set_expanded(&self, index: usize, location: &Location, is_open: bool) {
+    pub fn set_expanded(&self, index: usize, location: &Location, is_open: bool) {
         let pane = {
             let mut session = self.session.borrow_mut();
             let Some(pane) = session.tab_mut().panes.get_mut(index) else {
@@ -245,7 +250,65 @@ impl App {
             return;
         }
         tree.clicked.replace(Some(row.location.clone()));
-        self.go_from_tree(index, row.location);
+        // Go there when the button is released, unless this becomes a drag.
+        tree.pressed.replace(Some((row.location, position)));
+        // SAFETY: the control is ours.
+        unsafe { SetCapture(tree.control.get()) };
+    }
+
+    fn tree_moved(&self, index: usize, position: POINT, is_held: bool) {
+        let tree = &self.sides[index].tree;
+        // SAFETY: the calls have no memory safety requirements.
+        let (width, height) = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+        let is_far = tree.pressed.borrow().as_ref().is_some_and(|(_, start)| {
+            ((position.x - start.x).abs() > width) || ((position.y - start.y).abs() > height)
+        });
+        if is_held && is_far {
+            if let Some((location, _)) = tree.pressed.take() {
+                // SAFETY: the call has no memory safety requirements.
+                let _ = unsafe { ReleaseCapture() };
+                self.start_drag(&[location]);
+            }
+        }
+    }
+
+    fn tree_released(&self, index: usize) {
+        // SAFETY: the call has no memory safety requirements.
+        let _ = unsafe { ReleaseCapture() };
+        let pressed = self.sides[index].tree.pressed.take();
+        if let Some((location, _)) = pressed {
+            self.go_from_tree(index, location);
+        }
+    }
+
+    /// Runs a command on the folder with the keyboard focus in the tree.
+    pub fn run_in_tree(&self, index: usize, command: Command) {
+        if let Some(row) = self.focused_tree_row(index) {
+            self.activate_side(index);
+            self.menu_target.replace(Some(row.location));
+            self.run(command);
+            self.menu_target.replace(None);
+        }
+    }
+
+    /// Where the box for renaming a folder in the tree goes, in the window.
+    pub fn tree_name_area(&self, location: &Location) -> Option<RECT> {
+        let index = self.active_side();
+        let control = self.sides[index].tree.control.get();
+        let rows = self.tree_rows(index);
+        let row = rows.iter().rposition(|row| row.location == *location)?;
+        send(control, LVM_ENSUREVISIBLE, row, 0);
+        let mut area = RECT { left: LVIR_BOUNDS as i32, ..Default::default() };
+        send(control, LVM_GETITEMRECT, row, &mut area as *mut _ as isize);
+        area.left += self.name_start(&rows[row]) - self.scale(3);
+        Some(self.to_window(control, area))
+    }
+
+    /// The folder at a point on the screen, if it is in this side's tree.
+    pub fn tree_folder_at(&self, index: usize, position: POINT) -> Option<Location> {
+        let control = self.sides[index].tree.control.get();
+        let inside = self.inside(control, position)?;
+        self.tree_row_at(index, inside).map(|(row, _)| row.location)
     }
 
     fn go_from_tree(&self, index: usize, location: Location) {
@@ -391,7 +454,14 @@ impl App {
         send(control, LVM_GETITEMRECT, position, &mut area as *mut _ as isize);
         let dc = draw.nmcd.hdc;
         let is_current = tree.current.borrow().as_ref() == Some(&row.location);
-        let fill = if is_current { theme.selection } else { theme.background };
+        let is_drop = *self.dragging.spot.borrow() == Some(Spot::Tree(index, row.location.clone()));
+        let fill = if is_drop {
+            theme.hover
+        } else if is_current {
+            theme.selection
+        } else {
+            theme.background
+        };
         FillRect(dc, &area, fill);
 
         // Show the keyboard's position, but only while it is in use here.
@@ -478,7 +548,12 @@ unsafe extern "system" fn tree_procedure(
     match message {
         // The control would wait for the button to be released.
         WM_LBUTTONDOWN => app.tree_pressed(index, position_of(lparam)),
-        WM_LBUTTONUP => {}
+        WM_LBUTTONUP => app.tree_released(index),
+        WM_MOUSEMOVE => {
+            let is_held = (wparam.0 & (MK_LBUTTON.0 as usize)) != 0;
+            app.tree_moved(index, position_of(lparam), is_held);
+            return DefSubclassProc(window, message, wparam, lparam);
+        }
         WM_LBUTTONDBLCLK => {
             // The first click has already gone to the folder.  Open it too,
             // using the folder clicked, as rows may have moved since.

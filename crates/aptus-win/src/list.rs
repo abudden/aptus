@@ -19,6 +19,7 @@ use windows::Win32::UI::Shell::DefSubclassProc;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app::{App, APP, WM_SKIP_HEADING};
+use crate::drag::Spot;
 use crate::io::Job;
 use crate::shell;
 use crate::tree_view::Tree;
@@ -357,6 +358,92 @@ impl App {
         }
     }
 
+    // ----- Positions -----
+
+    /// Converts an area of a control to coordinates of the window.
+    pub fn to_window(&self, control: HWND, area: RECT) -> RECT {
+        let mut origin = POINT::default();
+        // SAFETY: the control is ours and the point is live.
+        unsafe {
+            let _ = ClientToScreen(control, &mut origin);
+            let _ = ScreenToClient(self.window.get(), &mut origin);
+        }
+        RECT {
+            left: area.left + origin.x,
+            right: area.right + origin.x,
+            top: area.top + origin.y,
+            bottom: area.bottom + origin.y,
+        }
+    }
+
+    /// Converts a point on the screen to one in a control, if it is visible
+    /// and the point is inside it.
+    pub fn inside(&self, control: HWND, position: POINT) -> Option<POINT> {
+        let (mut inside, mut client) = (position, RECT::default());
+        // SAFETY: the control is ours, and the point and rectangle are live.
+        let is_visible = unsafe {
+            let _ = ScreenToClient(control, &mut inside);
+            let _ = GetClientRect(control, &mut client);
+            IsWindowVisible(control).as_bool()
+        };
+        let is_inside = (inside.x >= 0)
+            && (inside.y >= 0)
+            && (inside.x < client.right)
+            && (inside.y < client.bottom);
+        (is_visible && is_inside).then_some(inside)
+    }
+
+    /// Where the box for renaming a file goes, in the window.
+    pub fn list_name_area(&self, name: &str) -> Option<RECT> {
+        let index = self.active_side();
+        let list = self.sides[index].list.get();
+        let row = self.sides[index].shown.borrow().files.row_of(name)?;
+        send(list, LVM_ENSUREVISIBLE, row, 0);
+        let mut area = RECT { left: LVIR_LABEL as i32, ..Default::default() };
+        send(list, LVM_GETITEMRECT, row, &mut area as *mut _ as isize);
+        let width = self.text_width(name) + self.scale(40);
+        area.right = area.right.max(area.left + width);
+        Some(self.to_window(list, area))
+    }
+
+    /// If a point on the screen is in this side's list, the row of the folder
+    /// there, or `Some(None)` for anywhere else in the list.
+    pub fn list_row_at(&self, index: usize, position: POINT) -> Option<Option<usize>> {
+        let list = self.sides[index].list.get();
+        let inside = self.inside(list, position)?;
+        let mut hit = LVHITTESTINFO { pt: inside, ..Default::default() };
+        let row = send(list, LVM_HITTEST, 0, &mut hit as *mut _ as isize);
+        let row = usize::try_from(row).ok();
+        Some(row.filter(|row| self.folder_on_row(index, *row).is_some()))
+    }
+
+    /// The folder on a row, if it is one.
+    pub fn folder_on_row(&self, index: usize, row: usize) -> Option<Location> {
+        let shown = self.sides[index].shown.borrow();
+        let entry = shown.files.entry_at(row).filter(|entry| entry.is_folder)?;
+        Some(self.target_of(shown.location.as_ref()?, entry))
+    }
+
+    /// Scrolls a list or tree when something is dragged near its edge.
+    pub fn scroll_for_drag(&self, position: POINT) {
+        for side in &self.sides {
+            for control in [side.list.get(), side.tree.control.get()] {
+                let Some(inside) = self.inside(control, position) else {
+                    continue;
+                };
+                let mut client = RECT::default();
+                // SAFETY: the control is ours and the rectangle is live.
+                let _ = unsafe { GetClientRect(control, &mut client) };
+                let (edge, step) = (self.scale(24), self.scale(18) as isize);
+                if inside.y < edge {
+                    send(control, LVM_SCROLL, 0, -step);
+                } else if inside.y > (client.bottom - edge) {
+                    send(control, LVM_SCROLL, 0, step);
+                }
+            }
+        }
+    }
+
     // ----- Messages from the control -----
 
     pub unsafe fn list_notified(&self, index: usize, lparam: LPARAM) -> LRESULT {
@@ -366,7 +453,7 @@ impl App {
             LVN_GETINFOTIPW => self.fill_tip(index, &*(lparam.0 as *const NMLVGETINFOTIPW)),
             LVN_ODFINDITEMW => return self.find_typed(index, lparam),
             NM_CUSTOMDRAW => {
-                let draw = &*(lparam.0 as *const NMLVCUSTOMDRAW);
+                let draw = &mut *(lparam.0 as *mut NMLVCUSTOMDRAW);
                 return LRESULT(self.custom_draw(index, draw) as isize);
             }
             LVN_COLUMNCLICK => {
@@ -394,6 +481,12 @@ impl App {
                 self.repaint_chrome();
             }
             LVN_ODSTATECHANGED => self.repaint_chrome(),
+            LVN_BEGINDRAG => {
+                self.activate_side(index);
+                let items: Vec<Location> =
+                    self.selection().into_iter().map(|(location, _)| location).collect();
+                self.start_drag(&items);
+            }
             NM_SETFOCUS => self.activate_side(index),
             // Enter is handled as a shortcut, so this is always the mouse.
             NM_DBLCLK => self.run(Command::Open),
@@ -448,6 +541,12 @@ impl App {
             write_text("", item.pszText, item.cchTextMax as usize);
             return;
         };
+        if item.mask.contains(LVIF_STATE) {
+            let target = self.target_of(&folder, &entry);
+            if self.cut.borrow().contains(&target) {
+                item.state.0 |= LVIS_CUT.0;
+            }
+        }
         if item.mask.contains(LVIF_IMAGE) {
             item.iImage = self.icon_of(&folder, &entry);
         }
@@ -520,7 +619,7 @@ impl App {
     }
 
     /// Draws group headings; Windows draws ordinary rows.
-    unsafe fn custom_draw(&self, index: usize, draw: &NMLVCUSTOMDRAW) -> u32 {
+    unsafe fn custom_draw(&self, index: usize, draw: &mut NMLVCUSTOMDRAW) -> u32 {
         if draw.nmcd.dwDrawStage == CDDS_PREPAINT {
             return CDRF_NOTIFYITEMDRAW;
         }
@@ -530,7 +629,13 @@ impl App {
         let row = draw.nmcd.dwItemSpec;
         let text = match self.sides[index].shown.borrow().files.row(row) {
             Some(Row::Heading { kind, count }) => self.heading_text(kind, *count),
-            _ => return CDRF_DODEFAULT,
+            _ => {
+                // Show which folder a drop would go into.
+                if *self.dragging.spot.borrow() == Some(Spot::List(index, Some(row))) {
+                    draw.clrTextBk = self.theme().colours.selection;
+                }
+                return CDRF_DODEFAULT;
+            }
         };
         let (theme, fonts) = (self.theme(), self.fonts());
         let list = self.sides[index].list.get();
