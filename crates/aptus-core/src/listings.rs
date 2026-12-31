@@ -19,11 +19,18 @@ pub enum Failure {
     Denied,
 }
 
+/// A folder inside another, for the directory tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Subfolder {
+    pub location: Location,
+    pub hidden: bool,
+}
+
 #[derive(Default)]
 struct Listing {
     entries: Option<Rc<Vec<Entry>>>,
     /// The folders inside, in order, for the directory tree.
-    subfolders: Option<Vec<Location>>,
+    subfolders: Option<Vec<Subfolder>>,
     failure: Option<Failure>,
     is_reading: bool,
     /// Something changed while it was being read, so read it again after.
@@ -108,8 +115,17 @@ impl Listings {
     }
 
     /// The folders inside a place, or `None` if it has not been read.
-    pub fn subfolders(&self, location: &Location) -> Option<&[Location]> {
+    pub fn subfolders(&self, location: &Location) -> Option<&[Subfolder]> {
         self.listings.get(location)?.subfolders.as_deref()
+    }
+
+    /// Sets the folders inside a place whose entries are not named after their
+    /// locations, which is only true of This PC.
+    pub fn set_subfolders(&mut self, location: &Location, folders: Vec<Location>) {
+        if let Some(listing) = self.listings.get_mut(location) {
+            let visible = |location| Subfolder { location, hidden: false };
+            listing.subfolders = Some(folders.into_iter().map(visible).collect());
+        }
     }
 
     /// Forgets everything except the given places and reads under way.
@@ -119,12 +135,12 @@ impl Listings {
 }
 
 /// Picks out the folders, in the order shown in the tree.
-fn subfolders(location: &Location, entries: &[Entry]) -> Vec<Location> {
-    // Hidden folders are left out, as they usually are in the file list.
-    let mut folders: Vec<&Entry> =
-        entries.iter().filter(|entry| entry.is_folder && (!entry.hidden)).collect();
+fn subfolders(location: &Location, entries: &[Entry]) -> Vec<Subfolder> {
+    let mut folders: Vec<&Entry> = entries.iter().filter(|entry| entry.is_folder).collect();
     folders.sort_by_cached_key(|entry| natural_key(&entry.name));
-    folders.into_iter().map(|entry| location.child(&entry.name)).collect()
+    let describe =
+        |entry: &Entry| Subfolder { location: location.child(&entry.name), hidden: entry.hidden };
+    folders.into_iter().map(describe).collect()
 }
 
 #[cfg(test)]
@@ -176,14 +192,18 @@ mod tests {
     }
 
     #[test]
-    fn subfolders_are_in_order_without_files_or_hidden_folders() {
+    fn subfolders_are_in_order_without_files() {
         let mut listings = Listings::default();
         let mut hidden = entry("hidden", true);
         hidden.hidden = true;
         let entries = vec![entry("b10", true), entry("b9", true), entry("file", false), hidden];
         listings.request(&at(r"C:\"));
         listings.receive(&at(r"C:\"), Ok(entries));
-        assert_eq!(listings.subfolders(&at(r"C:\")).unwrap(), [at(r"C:\b9"), at(r"C:\b10")]);
+        let folder = |path: &str, hidden: bool| Subfolder { location: at(path), hidden };
+        assert_eq!(
+            listings.subfolders(&at(r"C:\")).unwrap(),
+            [folder(r"C:\b9", false), folder(r"C:\b10", false), folder(r"C:\hidden", true)]
+        );
     }
 
     #[test]

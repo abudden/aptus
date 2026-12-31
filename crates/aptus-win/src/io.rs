@@ -39,10 +39,24 @@ pub enum Job {
 
 /// The outcome of a [`Job`], posted to the main window.
 pub enum Reply {
-    Read { location: Location, result: Result<Vec<Entry>, Failure>, taken: Duration },
-    Drives(Vec<Drive>),
-    Nearest { wanted: Location, found: Location },
-    Icon { path: String, icon: i32 },
+    Read {
+        location: Location,
+        result: Result<Vec<Entry>, Failure>,
+        taken: Duration,
+    },
+    /// The drives, and the user's own folders such as Documents.
+    Drives {
+        drives: Vec<Drive>,
+        places: Vec<Location>,
+    },
+    Nearest {
+        wanted: Location,
+        found: Location,
+    },
+    Icon {
+        path: String,
+        icon: i32,
+    },
     Saved(io::Result<()>),
 }
 
@@ -93,7 +107,9 @@ impl Io {
 
 fn perform(job: Job) -> Option<Reply> {
     match job {
-        Job::Read(Location::ThisPc) => Some(Reply::Drives(shell::drives())),
+        Job::Read(Location::ThisPc) => {
+            Some(Reply::Drives { drives: shell::drives(), places: shell::known_places() })
+        }
         Job::Read(location) => {
             let started = Instant::now();
             let result = read_folder(&location).map_err(|error| classify(&location, &error));

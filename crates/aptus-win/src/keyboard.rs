@@ -92,6 +92,12 @@ pub fn handle(app: &App, message: &MSG) -> bool {
                 app.finish_renaming_tab(code == VK_RETURN.0);
                 return true;
             }
+            let is_plain = !(is_down(VK_CONTROL) || is_down(VK_SHIFT) || is_down(VK_MENU));
+            if let Some(side) = app.tree_side_of(message.hwnd).filter(|_| is_plain) {
+                if app.tree_key(side, code) {
+                    return true;
+                }
+            }
             match command_for(code, is_address || is_tab_name) {
                 Some(command) => {
                     app.alt_was_used.set(is_down(VK_MENU));

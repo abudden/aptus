@@ -58,6 +58,9 @@ Aptus and its helper exchange single lines of text through the helper's standard
 - Undo close tab restores the tab's expanded folders.
 - Pinned folders and Favourites are shared by all tabs; only the option to keep pinned folders on screen is per tab.
 - The tree's rows are worked out from the set of open folders and the listings read so far.  Navigation can only add to that set, so it can never collapse a folder.
+- The tree is a virtual list control showing rows worked out by Aptus, not Windows' tree control.  Windows' control keeps its own copy of what is open and can collapse, scroll or reselect by itself, which is how clicks end up on the wrong folder.
+- Hidden folders appear only if hidden files are shown, or if they lead to the current folder.
+- A folder listed twice, such as Documents, which is also inside This PC, opens and closes in both places.
 - Tabs share cached folder listings, so separate trees do not mean reading the disk repeatedly.
 
 ## 5. Responsiveness and stability

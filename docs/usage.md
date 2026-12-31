@@ -12,6 +12,16 @@ To open a folder in a new tab, give its path on the command line: `aptus.exe H:\
 - Closed tabs can be reopened, in the same place and with the same open folders, even after restarting Aptus.
 - When too many tabs are open to fit, they become narrower, and then scroll to keep the active one in view.
 
+## The directory tree
+
+The tree shows your own folders (Desktop, Documents and so on), then This PC.
+
+- Click a folder to go to it.  Click the arrow beside it to look inside without going there.  Double-click to do both.
+- Going somewhere opens the folders leading to it and never closes any, so the tree stays as you left it.  Each tab has its own set of open folders.
+- Middle-click a folder to open it in a new tab.
+- Drag the gap beside the tree to change its width, or press F9 to hide it in this tab.
+- With the keyboard, Up and Down move, Right opens, Left closes, and Enter goes to the folder.
+
 ## Files
 
 - Click a column heading to sort by it, and again to reverse the order.  Folders always come first, and `file2` comes before `file10`.
@@ -37,6 +47,7 @@ If a folder is missing or its drive is unavailable, the tab says why and stays w
 | Alt+Right | Forward |
 | Alt+Up | Up |
 | F5 | Refresh |
+| F9 | Show or hide the directory tree |
 | Alt+D or Ctrl+E | Edit address |
 | Enter | Open |
 | Ctrl+Enter | Open in new tab |

@@ -31,10 +31,10 @@ pub enum NodeState {
 /// `subfolders` returns the folders inside a place, or `None` if it has not
 /// been read.  Unread places that are open are added to `unread`, so that the
 /// caller can read them.
-pub fn rows<'a>(
+pub fn rows(
     tops: &[Location],
     open: &BTreeSet<Location>,
-    subfolders: &dyn Fn(&Location) -> Option<&'a [Location]>,
+    subfolders: &dyn Fn(&Location) -> Option<Vec<Location>>,
     unread: &mut Vec<Location>,
 ) -> Vec<TreeRow> {
     let mut rows = Vec::new();
@@ -44,18 +44,18 @@ pub fn rows<'a>(
     rows
 }
 
-fn add<'a>(
+fn add(
     rows: &mut Vec<TreeRow>,
     location: &Location,
     depth: usize,
     open: &BTreeSet<Location>,
-    subfolders: &dyn Fn(&Location) -> Option<&'a [Location]>,
+    subfolders: &dyn Fn(&Location) -> Option<Vec<Location>>,
     unread: &mut Vec<Location>,
 ) {
     let children = subfolders(location);
     let is_open = open.contains(location);
-    let state = match children {
-        Some([]) => NodeState::Empty,
+    let state = match &children {
+        Some(children) if children.is_empty() => NodeState::Empty,
         _ if is_open => NodeState::Open,
         _ => NodeState::Closed,
     };
@@ -65,7 +65,7 @@ fn add<'a>(
     }
     match children {
         Some(children) => {
-            for child in children {
+            for child in &children {
                 add(rows, child, depth + 1, open, subfolders, unread);
             }
         }
@@ -91,7 +91,7 @@ mod tests {
         ]);
         let open = BTreeSet::from([Location::ThisPc, at(r"C:\"), at(r"H:\"), at(r"C:\a")]);
         let mut unread = Vec::new();
-        let subfolders = |location: &Location| read.get(location).map(Vec::as_slice);
+        let subfolders = |location: &Location| read.get(location).cloned();
         let rows = rows(&[Location::ThisPc], &open, &subfolders, &mut unread);
         let seen: Vec<_> =
             rows.iter().map(|row| (row.location.clone(), row.depth, row.state)).collect();

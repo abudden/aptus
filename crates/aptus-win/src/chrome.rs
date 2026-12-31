@@ -12,7 +12,7 @@ use windows::Win32::UI::Controls::{ImageList_Draw, ILD_TRANSPARENT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, LoadCursorW, SetCursor, IDC_SIZEWE};
 
 use crate::app::App;
 use crate::io::Job;
@@ -37,6 +37,8 @@ pub enum Hot {
     CloseTab(usize),
     Retry(usize),
     Nearest(usize),
+    /// The gap between a tree and its list.
+    Splitter(usize),
 }
 
 /// Where the reactive parts are, and what the mouse is doing to them.
@@ -427,6 +429,10 @@ impl App {
         FillRect(dc, &self.areas().content, theme.background);
         let tab = self.session.borrow().tab().clone();
         for (side, pane) in tab.panes.iter().enumerate() {
+            if let Some(splitter) = self.splitter_area(side) {
+                FillRect(dc, &splitter, theme.panel);
+                self.add_hot(splitter, Hot::Splitter(side));
+            }
             let Some(failure) = self.failure_of(&pane.location) else {
                 continue;
             };
@@ -524,6 +530,9 @@ impl App {
         };
         // SAFETY: the structure is live and its size is set.
         let _ = unsafe { TrackMouseEvent(&mut track) };
+        if let Some(Hot::Splitter(side)) = self.chrome.pressed.get() {
+            self.splitter_dragged(side, point.x);
+        }
         // Dragging a tab over another moves it there.
         if let Some(Hot::Tab(from)) = self.chrome.pressed.get() {
             let to = self
@@ -556,8 +565,24 @@ impl App {
                 // SAFETY: the window handle is ours.
                 unsafe { SetCapture(self.window.get()) };
             }
+            Some(Hot::Splitter(_)) => {
+                // SAFETY: the window handle is ours.
+                unsafe { SetCapture(self.window.get()) };
+            }
             _ => {}
         }
+    }
+
+    /// Shows a different pointer over the gap that can be dragged.
+    pub fn set_cursor(&self) -> bool {
+        let is_splitter = matches!(self.chrome.hovered.get(), Some(Hot::Splitter(_)));
+        if is_splitter {
+            // SAFETY: the cursor is one of Windows' own.
+            unsafe {
+                SetCursor(LoadCursorW(None, IDC_SIZEWE).ok());
+            }
+        }
+        is_splitter
     }
 
     pub fn mouse_released(&self, point: POINT) {
