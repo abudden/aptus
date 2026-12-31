@@ -1,0 +1,137 @@
+//! Messages between Aptus and its helper process.
+//!
+//! The helper loads other vendors' shell extensions so that their crashes and
+//! delays cannot affect the main window.  The two processes exchange single
+//! lines of UTF-8 text over the helper's standard input and output, with
+//! fields separated by tabs.  Windows forbids tabs and line breaks in file
+//! names, so no escaping is needed; names containing them are refused.
+
+use std::time::Duration;
+
+/// A request from Aptus to the helper.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// Show the old-style Windows menu for a path at a screen position.
+    ShowMenu { x: i32, y: i32, path: String },
+    /// Open a file with its associated program.
+    Open { path: String },
+    /// Crash deliberately, to demonstrate recovery.
+    Crash,
+    /// Stop responding deliberately, to demonstrate recovery.
+    Hang,
+}
+
+/// A report from the helper to Aptus.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The helper has started and can accept requests.
+    Ready,
+    /// The menu is on screen, having taken this long to prepare.
+    MenuShown(Duration),
+    /// The menu has closed, whether or not anything was chosen.
+    MenuClosed,
+    /// Something went wrong, described in English for the log.
+    Failed(String),
+}
+
+impl Request {
+    /// Encodes the request, or returns `None` if the path cannot be sent.
+    pub fn encode(&self) -> Option<String> {
+        match self {
+            Request::ShowMenu { x, y, path } => {
+                is_safe(path).then(|| format!("menu\t{x}\t{y}\t{path}"))
+            }
+            Request::Open { path } => is_safe(path).then(|| format!("open\t{path}")),
+            Request::Crash => Some("crash".to_string()),
+            Request::Hang => Some("hang".to_string()),
+        }
+    }
+
+    /// Decodes one line, or returns `None` if it is not a valid request.
+    pub fn decode(line: &str) -> Option<Request> {
+        let fields: Vec<&str> = line.split('\t').collect();
+        match fields.as_slice() {
+            ["menu", x, y, path] if (!path.is_empty()) => Some(Request::ShowMenu {
+                x: x.parse().ok()?,
+                y: y.parse().ok()?,
+                path: path.to_string(),
+            }),
+            ["open", path] if (!path.is_empty()) => Some(Request::Open { path: path.to_string() }),
+            ["crash"] => Some(Request::Crash),
+            ["hang"] => Some(Request::Hang),
+            _ => None,
+        }
+    }
+}
+
+impl Event {
+    pub fn encode(&self) -> String {
+        match self {
+            Event::Ready => "ready".to_string(),
+            Event::MenuShown(duration) => format!("shown\t{}", duration.as_micros()),
+            Event::MenuClosed => "closed".to_string(),
+            // An error message is free text, so make it fit on one line.
+            Event::Failed(reason) => {
+                format!("failed\t{}", reason.replace(['\t', '\r', '\n'], " "))
+            }
+        }
+    }
+
+    pub fn decode(line: &str) -> Option<Event> {
+        let fields: Vec<&str> = line.split('\t').collect();
+        match fields.as_slice() {
+            ["ready"] => Some(Event::Ready),
+            ["shown", micros] => {
+                Some(Event::MenuShown(Duration::from_micros(micros.parse().ok()?)))
+            }
+            ["closed"] => Some(Event::MenuClosed),
+            ["failed", reason] => Some(Event::Failed(reason.to_string())),
+            _ => None,
+        }
+    }
+}
+
+fn is_safe(path: &str) -> bool {
+    (!path.is_empty()) && (!path.contains(['\t', '\r', '\n']))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_survive_a_round_trip() {
+        let requests = [
+            Request::ShowMenu { x: -5, y: 700, path: r"H:\caf\u{e9}\a b.txt".to_string() },
+            Request::Open { path: r"\\server\share\x".to_string() },
+            Request::Crash,
+            Request::Hang,
+        ];
+        for request in requests {
+            assert_eq!(Request::decode(&request.encode().unwrap()), Some(request));
+        }
+    }
+
+    #[test]
+    fn events_survive_a_round_trip() {
+        let events = [
+            Event::Ready,
+            Event::MenuShown(Duration::from_micros(12_345)),
+            Event::MenuClosed,
+            Event::Failed("not found".to_string()),
+        ];
+        for event in events {
+            assert_eq!(Event::decode(&event.encode()), Some(event));
+        }
+    }
+
+    #[test]
+    fn unsafe_paths_and_malformed_lines_are_refused() {
+        assert_eq!(Request::Open { path: "a\nmenu".to_string() }.encode(), None);
+        assert_eq!(Request::Open { path: String::new() }.encode(), None);
+        for line in ["", "menu\t1\t2", "menu\tx\t2\tC:\\", "open\t", "unknown"] {
+            assert_eq!(Request::decode(line), None, "{line:?}");
+        }
+        assert_eq!(Event::Failed("a\tb\nc".to_string()).encode(), "failed\ta b c");
+    }
+}

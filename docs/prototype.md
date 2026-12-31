@@ -1,0 +1,48 @@
+# M0 prototype
+
+The prototype answers questions about speed and about the riskiest parts of the [design](design.md).  It is not a usable file explorer: it has no tabs, tree, or file operations.  It never changes your files, except through a command you choose from the old Windows menu.
+
+## What to do on Windows
+
+Build it with `scripts/build.sh` (see [building.md](building.md)), then copy `dist/aptus.exe` to an ordinary folder on your PC.  SmartScreen may warn about it, because it is unsigned.
+
+Timings are added to `aptus-timings.txt`, next to the program.
+
+1. **Start-up:** restart Windows, open the program, close it, and open it again.  The lines beginning "Start to" give the times.
+2. **Measure:** press the button and wait for "Finished".  This briefly creates 11,000 empty files in your temporary folder and then removes them.
+3. **Real folders:** type a path at the top and press Enter.  Try a large folder and one on `H:`.
+4. **Menus:** right-click a file, then choose "Show more options".  Check that 7-Zip, TortoiseHg and Beyond Compare appear, that their submenus open, and that a command works.  Do this twice, because the first time also loads the extensions.
+5. **Unavailable drive:** disconnect from the network, open a path on `H:`, and check that the window still responds while it waits.
+6. **Helper failures:** press "Crash helper", and then "Hang helper", which takes 10 seconds to recover.  The window should keep working throughout.  After five failures the helper stays stopped until you restart the program.
+7. **Appearance:** press "Dark mode" and "Group by type".  Look for parts that stay light, and check that the font is comfortable to read.  "100,000 rows" shows made-up names containing `IlO0o1`.
+
+Please send back `aptus-timings.txt` and anything that looked or felt wrong.
+
+## Results so far
+
+These are from Wine in a Linux container, so they show only that nothing is unexpectedly slow.  **They are not a substitute for measurements on Windows**, where virus scanning, real shell extensions and a colder start will all add time.
+
+| Measurement | Under Wine | Target |
+| --- | --- | --- |
+| Start to first complete paint | 120 ms | 300 ms, or 150 ms if recently run |
+| Read and sort 1,000 files (not including drawing) | 3 ms | 50 ms to open |
+| Read and sort 10,000 files (not including drawing) | 29 ms | 200 ms to open |
+| Show 100,000 rows, once sorted | 16 ms | None |
+| Our own right-click menu | 10 ms | 50 ms |
+| Recover from a helper crash | 66 ms | None |
+
+## What has been learnt
+
+- **Native controls look workable.**  The list copes with 100,000 rows, and group headings work as ordinary rows that the arrow keys skip.
+- **A crashed helper must end itself.**  At first, the system's crash handling kept the failed process alive, and Aptus noticed only at its 10 second limit.  The helper now exits as soon as a fault occurs.
+- **Column headers are drawn by Aptus** in both appearances, instead of relying on undocumented Windows themes.
+- **Not yet known:** real speed, how real extensions behave in the helper, and whether scroll bars turn dark.  These need the Windows checks above.
+
+## Deliberate shortcuts
+
+These are for M1 to deal with:
+
+- Names sort alphabetically, so `file10` comes before `file2`.
+- Icons depend only on the extension, so programs and shortcuts show a general icon.
+- Typing a name does not jump to it.
+- A name containing characters that are not valid Unicode is shown approximately and cannot be opened.

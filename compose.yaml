@@ -1,0 +1,41 @@
+# Run these through the scripts in scripts/, which set the user so that the
+# files created belong to you rather than to root.
+x-common: &common
+  volumes:
+    - .:/work
+  environment:
+    # Keep downloads inside the ignored target folder, so any user can write
+    # to them and they survive between runs.
+    CARGO_HOME: /work/target/cargo-home
+    HOME: /tmp
+
+services:
+  build:
+    <<: *common
+    image: aptus-build
+    build:
+      context: docker
+      target: build
+      args:
+        RUST_IMAGE: ${RUST_IMAGE:-rust:1-trixie}
+    command: ["scripts/inside/build.sh"]
+
+  test:
+    <<: *common
+    image: aptus-build
+    build:
+      context: docker
+      target: build
+      args:
+        RUST_IMAGE: ${RUST_IMAGE:-rust:1-trixie}
+    command: ["scripts/inside/test.sh"]
+
+  ui-test:
+    <<: *common
+    image: aptus-ui-test
+    build:
+      context: docker
+      target: ui-test
+      args:
+        RUST_IMAGE: ${RUST_IMAGE:-rust:1-trixie}
+    command: ["scripts/inside/ui-test.sh"]

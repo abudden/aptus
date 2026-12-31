@@ -1,6 +1,6 @@
 # Design
 
-Status: Rust is agreed with the owner.  The other choices here are the working design, and the M0 prototype tests the riskiest of them.  No application code has been written yet.
+Status: Rust is agreed with the owner.  The other choices here are the working design, and the [M0 prototype](prototype.md) tests the riskiest of them.
 
 ## 1. Language and UI toolkit
 
@@ -23,9 +23,11 @@ If the prototype misses the speed targets or either limitation proves unworkable
 ## 2. Structure
 
 - **`aptus-core`**: tabs, history, locking, tree state, sorting, grouping, path completion, menu definitions, configuration and translations.  It has no Windows code, so its tests run on Linux.
-- **`aptus-platform`**: interfaces for listing and watching folders, icons, file operations and launching programs, with a Windows implementation and a fake one for tests.  The fake can simulate slow, failing and vanishing drives.
+- **`aptus-platform`** (from M1): interfaces for listing and watching folders, icons, file operations and launching programs, with a Windows implementation and a fake one for tests.  The fake can simulate slow, failing and vanishing drives.
 - **`aptus-win`**: the windows, controls and menus.  It contains as little logic as possible.
 - **Helper mode**: the same executable started with a hidden option, so there is still only one file to copy.  Third-party shell extensions are loaded only here.
+
+Aptus and its helper exchange single lines of text through the helper's standard input and output.  Named pipes and COM were the alternatives, but plain pipes need no names or registration, and close by themselves if either side ends, so a failure is noticed immediately.  The helper ends itself on any fault, and is replaced if it takes more than 10 seconds to show a menu.
 
 ## 3. Locations
 
@@ -113,9 +115,8 @@ These were proposed in the requirements review and stand unless the owner object
 
 ## 8. Building and testing
 
-- `docker compose` will cross-compile the Windows executable on Ubuntu Server, using the MinGW ("GNU") target, which needs no Microsoft SDK download.  The alternative, the MSVC target, is closer to Microsoft's own tools and remains available if a problem appears.
-- A throw-away Rust program with a 100,000-row native list has been cross-compiled from Linux to a 265 KB executable.  It has not been run, and the Docker build has not been written yet.
-- Core tests run on Linux.  Real shell extensions, phones, Bluetooth and network behaviour need a short checklist run on a Windows PC for each milestone.
+- `docker compose` cross-compiles the Windows executable, using the MinGW ("GNU") target, which needs no Microsoft SDK download.  The alternative, the MSVC target, is closer to Microsoft's own tools and remains available if a problem appears.  See [building.md](building.md).
+- Core tests run on Linux, and a basic UI test runs under Wine.  Real shell extensions, phones, Bluetooth and network behaviour need a short checklist run on a Windows PC for each milestone.
 - The executable is unsigned, so Windows SmartScreen may warn when it is first run after being downloaded.
 
 ## 9. Milestones

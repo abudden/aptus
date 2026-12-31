@@ -1,3 +1,11 @@
 # Aptus Explorer
 
 A simple but fast file explorer.
+
+Aptus is at an early stage: the only code so far is a [prototype](docs/prototype.md) for testing speed and design choices.
+
+- [Requirements](docs/requirements.md)
+- [Design](docs/design.md)
+- [Building and testing](docs/building.md)
+
+Aptus is licensed under the GNU General Public License, version 3 (see [LICENCE](LICENCE)).  It includes the Atkinson Hyperlegible font, copyright 2020 Braille Institute of America, Inc., under the [SIL Open Font License](crates/aptus-win/fonts/OFL.txt).
