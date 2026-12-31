@@ -184,9 +184,44 @@ const CHECKS: &[Check] = &[
         expect: |app, _| app.session.borrow().tabs().len() == 2,
     },
     Check {
+        name: "notices a new file without being told",
+        act: |app, folder| {
+            app.navigate(at(folder, "live"));
+            create_later(folder.join(r"live\new.txt"));
+        },
+        expect: |app, _| names(app) == ["new.txt"],
+    },
+    Check {
+        name: "keeps the selection when a file appears above it",
+        act: |app, folder| {
+            app.select_names(&["new.txt"]);
+            create_later(folder.join(r"live\another.txt"));
+        },
+        expect: |app, _| {
+            let selected = app.selection();
+            (names(app) == ["another.txt", "new.txt"])
+                && (selected.len() == 1)
+                && (selected[0].1.name == "new.txt")
+        },
+    },
+    Check {
+        name: "notices a deleted file",
+        act: |_, folder| {
+            let _ = fs::remove_file(folder.join(r"live\another.txt"));
+        },
+        expect: |app, _| names(app) == ["new.txt"],
+    },
+    Check {
         name: "says when a folder does not exist",
         act: |app, folder| app.navigate(at(folder, "nowhere")),
         expect: |app, _| app.failure_of(&here(app)) == Some(Failure::Missing),
+    },
+    Check {
+        name: "shows the folder when it comes back",
+        act: |_, folder| {
+            let _ = fs::create_dir(folder.join("nowhere"));
+        },
+        expect: |app, folder| app.failure_of(&here(app)).is_none() && is_at(app, folder, "nowhere"),
     },
     Check {
         name: "lists the drives",
@@ -223,12 +258,21 @@ const CHECKS: &[Check] = &[
     },
 ];
 
+/// Creates a file a moment later, as another program might.
+fn create_later(path: PathBuf) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        let _ = fs::write(path, "x");
+    });
+}
+
 /// Creates the files used by the checks.
 fn prepare(folder: &Path) -> std::io::Result<()> {
     // This fails if the folder exists, so we can never fill, and later
     // delete, a folder that belongs to something else.
     fs::create_dir(folder)?;
     fs::create_dir_all(folder.join(r"files\sub"))?;
+    fs::create_dir(folder.join("live"))?;
     fs::write(folder.join(r"files\sub\inside.txt"), "x")?;
     fs::write(folder.join(r"files\file2.txt"), "abc")?;
     fs::write(folder.join(r"files\file10.txt"), "a")?;

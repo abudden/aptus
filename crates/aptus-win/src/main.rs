@@ -37,6 +37,8 @@ mod theme;
 #[cfg(windows)]
 mod tree_view;
 #[cfg(windows)]
+mod watch;
+#[cfg(windows)]
 mod win;
 
 /// The hidden option that selects the helper mode.

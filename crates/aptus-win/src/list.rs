@@ -114,11 +114,14 @@ impl App {
             arrangement,
             files,
         });
+        // Avoid showing the steps in between.
+        send(list, WM_SETREDRAW, 0, 0);
         self.set_row_state(list, usize::MAX, 0);
         send(list, LVM_SETITEMCOUNT, count, 0);
         self.fit_columns(index);
         self.recall(index, &pane.memory, is_arrival);
         side.is_updating.set(false);
+        send(list, WM_SETREDRAW, 1, 0);
         // SAFETY: the list is a live child of our window.
         let _ = unsafe { InvalidateRect(Some(list), None, false) };
     }
