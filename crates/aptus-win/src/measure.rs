@@ -1,6 +1,6 @@
 //! Folder reading measurements, run on a background thread.
 
-use aptus_core::file_list::{FileList, Grouping};
+use aptus_core::file_list::{Arrangement, FileList};
 use aptus_core::timing;
 use std::fs::{self, File};
 use std::io;
@@ -43,7 +43,8 @@ pub fn folder_reading() -> io::Result<Vec<String>> {
         let mut samples = Vec::new();
         for _ in 0..RUNS {
             let start = Instant::now();
-            let list = FileList::new(crate::files::read_folder(&folder.0)?, Grouping::None);
+            let list =
+                FileList::new(crate::files::read_folder(&folder.0)?, &Arrangement::default());
             samples.push(start.elapsed());
             if list.entry_count() != count {
                 return Err(io::Error::other("the folder listing was incomplete"));

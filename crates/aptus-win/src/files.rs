@@ -34,6 +34,7 @@ pub fn read_folder(path: &Path) -> io::Result<Vec<Entry>> {
             is_folder: details.is_dir(),
             size: if details.is_dir() { 0 } else { details.len() },
             modified: details.modified().ok(),
+            hidden: false,
         });
     }
     Ok(entries)
