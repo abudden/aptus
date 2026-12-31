@@ -9,8 +9,10 @@ use std::cell::RefCell;
 use std::io::{BufRead, Write};
 use std::time::Instant;
 use windows::core::{w, Error, Interface, Result, HSTRING, PCSTR, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::Foundation::{
+    ERROR_CANCELLED, E_INVALIDARG, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
+use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
 use windows::Win32::System::Diagnostics::Debug::{
     SetErrorMode, SetUnhandledExceptionFilter, EXCEPTION_POINTERS, SEM_FAILCRITICALERRORS,
     SEM_NOGPFAULTERRORBOX,
@@ -20,9 +22,11 @@ use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    IContextMenu, IContextMenu2, IContextMenu3, IShellFolder, SHBindToParent, SHParseDisplayName,
-    ShellExecuteW, CMF_EXTENDEDVERBS, CMF_NORMAL, CMIC_MASK_PTINVOKE, CMINVOKECOMMANDINFO,
-    CMINVOKECOMMANDINFOEX,
+    IAssocHandler, IContextMenu, IContextMenu2, IContextMenu3, ILFindLastID, IShellFolder,
+    SHBindToObject, SHBindToParent, SHMultiFileProperties, SHObjectProperties, SHOpenWithDialog,
+    SHParseDisplayName, ShellExecuteW, CMF_EXTENDEDVERBS, CMF_NORMAL, CMIC_MASK_PTINVOKE,
+    CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, OAIF_ALLOW_REGISTRATION, OAIF_EXEC,
+    OAIF_REGISTER_EXT, OPENASINFO, SHOP_FILEPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -188,13 +192,19 @@ unsafe fn forward_to_extension(message: u32, wparam: WPARAM, lparam: LPARAM) -> 
 
 unsafe fn handle_request(window: HWND, request: Request) {
     match request {
-        Request::ShowMenu { x, y, path } => {
-            if let Err(error) = show_menu(window, POINT { x, y }, &path) {
-                report(&Event::Failed(error.message()));
-            }
+        Request::ShowMenu { x, y, paths } => {
+            report_failure(show_items_menu(window, POINT { x, y }, &paths));
             OPEN_MENU.set(None);
             report(&Event::MenuClosed);
         }
+        Request::ShowFolderMenu { x, y, path } => {
+            report_failure(show_folder_menu(window, POINT { x, y }, &path));
+            OPEN_MENU.set(None);
+            report(&Event::MenuClosed);
+        }
+        Request::OpenWith { program, paths } => report_failure(open_with(&program, &paths)),
+        Request::ChooseProgram { path } => report_failure(choose_program(window, &path)),
+        Request::Properties { paths } => report_failure(show_properties(window, &paths)),
         Request::Open { path } => {
             let path = HSTRING::from(path);
             // Values of 32 or below are errors.
@@ -213,36 +223,137 @@ unsafe fn handle_request(window: HWND, request: Request) {
     }
 }
 
+fn report_failure(result: Result<()>) {
+    if let Err(error) = result {
+        report(&Event::Failed(error.message()));
+    }
+}
+
 /// Adds what was being done to an error, for the log.
 fn during(step: &str, error: Error) -> Error {
     Error::new(error.code(), format!("{} (while {step})", error.message()))
 }
 
-/// Shows the old-style menu for one file or folder and runs the choice.
-unsafe fn show_menu(window: HWND, position: POINT, path: &str) -> Result<()> {
-    let started = Instant::now();
-    let mut item: *mut ITEMIDLIST = std::ptr::null_mut();
-    SHParseDisplayName(&HSTRING::from(path), None, &mut item, 0, None)
-        .map_err(|error| during("finding the item", error))?;
-    let result = show_menu_for_item(window, position, item, started);
-    CoTaskMemFree(Some(item as *const _));
-    result
+/// Items in the form used by the shell, which must all be in one folder.
+struct ShellItems(Vec<*mut ITEMIDLIST>);
+
+impl ShellItems {
+    unsafe fn find(paths: &[String]) -> Result<ShellItems> {
+        let mut items = ShellItems(Vec::new());
+        for path in paths {
+            let mut item: *mut ITEMIDLIST = std::ptr::null_mut();
+            SHParseDisplayName(&HSTRING::from(path.as_str()), None, &mut item, 0, None)
+                .map_err(|error| during("finding the item", error))?;
+            items.0.push(item);
+        }
+        Ok(items)
+    }
+
+    /// Gets something that acts on all of the items together.
+    unsafe fn object<T: Interface>(&self, window: HWND) -> Result<T> {
+        let first = self.0.first().ok_or_else(|| Error::from_hresult(E_INVALIDARG))?;
+        let parent: IShellFolder =
+            SHBindToParent(*first, None).map_err(|error| during("finding its folder", error))?;
+        // These point into the items, so must not be freed separately.
+        let names: Vec<*const ITEMIDLIST> =
+            self.0.iter().map(|item| ILFindLastID(*item) as *const _).collect();
+        parent
+            .GetUIObjectOf::<T>(window, &names, None)
+            .map_err(|error| during("asking its folder about it", error))
+    }
 }
 
-unsafe fn show_menu_for_item(
+impl Drop for ShellItems {
+    fn drop(&mut self) {
+        for item in &self.0 {
+            // SAFETY: each was allocated by the shell and is freed only here.
+            unsafe { CoTaskMemFree(Some(*item as *const _)) };
+        }
+    }
+}
+
+/// Shows the old-style menu for some items and runs the choice.
+unsafe fn show_items_menu(window: HWND, position: POINT, paths: &[String]) -> Result<()> {
+    let started = Instant::now();
+    let context: IContextMenu = ShellItems::find(paths)?.object(window)?;
+    show_menu(window, position, context, started, None)
+}
+
+/// Shows the old-style menu for the empty space in a folder.
+unsafe fn show_folder_menu(window: HWND, position: POINT, path: &str) -> Result<()> {
+    let started = Instant::now();
+    let items = ShellItems::find(&[path.to_string()])?;
+    let folder: IShellFolder = SHBindToObject(None, items.0[0], None)
+        .map_err(|error| during("opening the folder", error))?;
+    let context: IContextMenu = folder
+        .CreateViewObject(window)
+        .map_err(|error| during("asking the folder for its menu", error))?;
+    show_menu(window, position, context, started, Some(path))
+}
+
+unsafe fn open_with(program: &str, paths: &[String]) -> Result<()> {
+    let extension = paths
+        .first()
+        .and_then(|path| path.rsplit_once('.'))
+        .map(|(_, extension)| format!(".{}", extension.to_lowercase()))
+        .unwrap_or_default();
+    let handlers = crate::external::each_handler(&extension);
+    let is_wanted = |handler: &&IAssocHandler| {
+        // SAFETY: the shell allocates the name, which is freed after copying.
+        unsafe {
+            handler.GetName().is_ok_and(|name| {
+                let is_same = name.to_string().is_ok_and(|name| name == program);
+                CoTaskMemFree(Some(name.0 as *const _));
+                is_same
+            })
+        }
+    };
+    let handler = handlers
+        .iter()
+        .find(is_wanted)
+        .ok_or_else(|| Error::new(E_INVALIDARG, "the program is no longer listed"))?;
+    let data: IDataObject = ShellItems::find(paths)?.object(HWND::default())?;
+    handler.Invoke(&data)
+}
+
+unsafe fn choose_program(window: HWND, path: &str) -> Result<()> {
+    let path = HSTRING::from(path);
+    let request = OPENASINFO {
+        pcszFile: PCWSTR(path.as_ptr()),
+        pcszClass: PCWSTR::null(),
+        oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_REGISTER_EXT | OAIF_EXEC,
+    };
+    let _ = SetForegroundWindow(window);
+    let result = SHOpenWithDialog(Some(window), &request);
+    // Closing the window without choosing is not a problem.
+    let was_cancelled =
+        result.as_ref().is_err_and(|error| error.code() == ERROR_CANCELLED.to_hresult());
+    if was_cancelled {
+        Ok(())
+    } else {
+        result
+    }
+}
+
+unsafe fn show_properties(window: HWND, paths: &[String]) -> Result<()> {
+    if let [path] = paths {
+        let path = HSTRING::from(path.as_str());
+        SHObjectProperties(Some(window), SHOP_FILEPATH, &path, None).ok()
+    } else {
+        let data: IDataObject = ShellItems::find(paths)?.object(window)?;
+        SHMultiFileProperties(&data, 0)
+    }
+}
+
+/// Shows a menu supplied by the shell and its extensions, and runs the choice
+/// in the given folder.
+unsafe fn show_menu(
     window: HWND,
     position: POINT,
-    item: *const ITEMIDLIST,
+    context: IContextMenu,
     started: Instant,
+    folder: Option<&str>,
 ) -> Result<()> {
-    // `child` points into `item`, so it must not be freed separately.
-    let mut child: *mut ITEMIDLIST = std::ptr::null_mut();
-    let parent: IShellFolder = SHBindToParent(item, Some(&mut child))
-        .map_err(|error| during("finding its folder", error))?;
-    let context: IContextMenu = parent
-        .GetUIObjectOf(window, &[child as *const _], None)
-        .map_err(|error| during("getting its menu", error))?;
-
     let menu = CreatePopupMenu()?;
     // Extended verbs are those normally shown only when holding Shift.
     let filled = context
@@ -269,7 +380,17 @@ unsafe fn show_menu_for_item(
     let result = if chosen >= FIRST_COMMAND {
         // Commands are identified by number, passed in place of a pointer.
         let verb = (chosen - FIRST_COMMAND) as usize;
+        let folder = HSTRING::from(folder.unwrap_or_default());
+        // Commands such as "New" need to know where they are, twice over.
+        let short_folder = std::ffi::CString::new(folder.to_string()).unwrap_or_default();
+        let has_folder = !folder.is_empty();
         let command = CMINVOKECOMMANDINFOEX {
+            lpDirectory: if has_folder {
+                PCSTR(short_folder.as_ptr() as *const u8)
+            } else {
+                PCSTR::null()
+            },
+            lpDirectoryW: if has_folder { PCWSTR(folder.as_ptr()) } else { PCWSTR::null() },
             cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
             fMask: CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE,
             hwnd: window,

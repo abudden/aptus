@@ -2,6 +2,20 @@
 
 Aptus keeps its files next to `aptus.exe` and nowhere else.  It does not use the registry.
 
+## `aptus.toml`
+
+Your settings.  The file is optional, and Aptus only ever creates it, when you first choose "Edit settings" in the Tools menu.  After that only you change it.  The new file lists every setting, commented out.  Aptus reads the file again when you return to its window after saving.
+
+| Section | Contents |
+| --- | --- |
+| `[programs]` | Paths of programs that Aptus does not find by itself.  Names such as `%LOCALAPPDATA%` can be used.  A path given here is the only place Aptus looks for that program |
+| `[menus]` | The items of the `file`, `folder` and `background` menus, in order, with `"-"` for a dividing line |
+| `[commands.<name>]` | A command of your own, with its `name`, `program` and `arguments`.  Add `<name>` to a menu to see it |
+
+Any command of Aptus can be put in a menu, using the names in [`en-GB.lang`](../crates/aptus-core/locales/en-GB.lang) without `command.`.  The submenus are `open-with`, `7-zip`, `sort-by` and `group-by`.
+
+A misspelt item is left out and the rest of the file is used.  If the file cannot be understood at all, Aptus says so and uses its usual settings.  "Check external commands" in the Tools menu gives the details.
+
 ## `aptus-state.toml`
 
 What is remembered between sessions.  Aptus rewrites this file shortly after every change, so edit it only while Aptus is closed.  To start afresh, delete both it and `aptus-state.toml.backup`.

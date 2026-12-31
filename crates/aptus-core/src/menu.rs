@@ -1,12 +1,29 @@
 //! The contents of the menus, independently of how they are drawn.
 
+use crate::archive::{self, ArchiveAction};
 use crate::command::Command;
-use crate::i18n::Text;
+use crate::i18n::{Text, Translations};
+use crate::location::Location;
+use crate::programs::Program;
+use crate::settings::Settings;
+
+/// What choosing a menu item does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    Command(Command),
+    Archive(ArchiveAction),
+    /// Open the selection with a program, by the name Windows gives it.
+    OpenWith(String),
+    /// Run a command from `aptus.toml`, by its identifier.
+    Custom(String),
+}
 
 /// One item of a menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuItem {
     Command(Command),
+    /// An item whose name depends on what is selected.
+    Named(String, Action),
     Separator,
     Submenu(Text, Vec<MenuItem>),
 }
@@ -43,17 +60,27 @@ fn group_by() -> MenuItem {
     MenuItem::Submenu(Text::MenuGroupBy, commands(&[GroupByNone, GroupByType]))
 }
 
+/// The commands that open another program in a folder.
+const HERE: &[Command] = &[
+    Command::CmderHere,
+    Command::CygwinHere,
+    Command::TerminalHere,
+    Command::PowerShellHere,
+    Command::HgWorkbench,
+];
+
 /// The menu bar, from left to right.
-pub fn menu_bar() -> Vec<(Text, Vec<MenuItem>)> {
+pub fn menu_bar(is_available: &dyn Fn(Program) -> bool) -> Vec<(Text, Vec<MenuItem>)> {
     use Command::*;
+    let here = HERE.iter().copied().filter(|command| command.program().is_none_or(is_available));
     vec![
         (
             Text::MenuFile,
             groups(vec![
                 commands(&[NewTab, CloseTab, UndoCloseTab]),
-                commands(&[NewFolder, NewTextFile]),
+                commands(&[NewFolder, NewTextFile, NewShortcut]),
                 commands(&[RenameTab, LockTab]),
-                commands(&[OpenInExplorer]),
+                commands(&[OpenInExplorer, Properties]),
                 commands(&[Exit]),
             ]),
         ),
@@ -76,6 +103,14 @@ pub fn menu_bar() -> Vec<(Text, Vec<MenuItem>)> {
                 commands(&[NextTab, PreviousTab]),
             ]),
         ),
+        (
+            Text::MenuTools,
+            groups(vec![
+                commands(&here.collect::<Vec<_>>()),
+                commands(&[EditSettings, CheckPrograms]),
+            ]),
+        ),
+        (Text::MenuHelp, commands(&[ShowShortcuts, About])),
     ]
 }
 
@@ -89,29 +124,219 @@ pub fn tab_menu() -> Vec<MenuItem> {
     ])
 }
 
-/// The menu for selected files or folders.
-pub fn item_menu() -> Vec<MenuItem> {
-    use Command::*;
-    groups(vec![
-        commands(&[Open, OpenInNewTab]),
-        commands(&[Cut, Copy, Paste]),
-        commands(&[Delete, DeletePermanently, Rename]),
-        commands(&[CopyAsPath]),
-        commands(&[ShowMoreOptions]),
-    ])
+/// The right-click menus that can be customised.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuKind {
+    /// For selected files, or files and folders together.
+    File,
+    /// For selected folders, in the list or the tree.
+    Folder,
+    /// For the empty space in a folder.
+    Background,
 }
 
-/// The menu for the empty space in a folder.
-pub fn background_menu() -> Vec<MenuItem> {
-    use Command::*;
-    groups(vec![
-        commands(&[NewFolder, NewTextFile]),
-        vec![sort_by(), group_by()],
-        commands(&[Paste, Undo]),
-        commands(&[Refresh]),
-        commands(&[OpenInExplorer]),
-        commands(&[ShowMoreOptions]),
-    ])
+impl MenuKind {
+    pub const ALL: &'static [MenuKind] = &[MenuKind::File, MenuKind::Folder, MenuKind::Background];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            MenuKind::File => "file",
+            MenuKind::Folder => "folder",
+            MenuKind::Background => "background",
+        }
+    }
+
+    /// The contents of the menu, unless the user has chosen others.
+    #[rustfmt::skip]
+    pub fn usual_items(self) -> &'static [&'static str] {
+        match self {
+            MenuKind::File => &[
+                "open", "open-with", "edit-with-vim", "-",
+                "7-zip", "select-left", "compare-to-left", "compare-selected", "-",
+                "cut", "copy", "paste", "copy-as-path", "-",
+                "delete", "delete-permanently", "rename", "-",
+                "create-shortcut", "send-to-bluetooth", "-",
+                "properties", "show-more-options",
+            ],
+            MenuKind::Folder => &[
+                "open", "open-in-new-tab", "open-in-explorer", "-",
+                "7-zip", "select-left", "compare-to-left", "compare-selected", "-",
+                "cmder-here", "cygwin-here", "terminal-here", "powershell-here",
+                "hg-workbench", "-",
+                "cut", "copy", "paste", "copy-as-path", "-",
+                "delete", "delete-permanently", "rename", "-",
+                "create-shortcut", "-",
+                "properties", "show-more-options",
+            ],
+            MenuKind::Background => &[
+                "new-folder", "new-text-file", "new-shortcut", "-",
+                "sort-by", "group-by", "refresh", "-",
+                "paste", "undo", "-",
+                "cmder-here", "cygwin-here", "terminal-here", "powershell-here",
+                "hg-workbench", "open-in-explorer", "-",
+                "properties", "show-more-options",
+            ],
+        }
+    }
+}
+
+/// The names of items that are not commands.
+const SUBMENUS: &[&str] = &["open-with", "7-zip", "sort-by", "group-by"];
+
+pub fn is_known_item(item: &str) -> bool {
+    (item == "-") || SUBMENUS.contains(&item) || Command::from_id(item).is_some()
+}
+
+/// A program that can open the selected file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handler {
+    /// The name for menus.
+    pub name: String,
+    /// What Windows calls it, normally its path.
+    pub id: String,
+}
+
+/// Everything that decides what a menu contains.
+pub struct Context<'a> {
+    pub translations: &'a Translations,
+    pub settings: &'a Settings,
+    /// The selected files and folders, and whether each is a folder.
+    pub items: &'a [(Location, bool)],
+    pub handlers: &'a [Handler],
+    /// The usual program for the selected file.
+    pub usual_handler: Option<&'a str>,
+    /// The file remembered for comparing.
+    pub left: Option<&'a Location>,
+    pub is_available: &'a dyn Fn(Program) -> bool,
+}
+
+impl Context<'_> {
+    pub fn kind(&self) -> MenuKind {
+        if self.items.is_empty() {
+            MenuKind::Background
+        } else if self.items.iter().all(|(_, is_folder)| *is_folder) {
+            MenuKind::Folder
+        } else {
+            MenuKind::File
+        }
+    }
+
+    /// Builds the menu, leaving out whatever does not apply.
+    pub fn menu(&self) -> Vec<MenuItem> {
+        let mut result = vec![Vec::new()];
+        for item in self.settings.menu_items(self.kind()) {
+            if item == "-" {
+                result.push(Vec::new());
+            } else if let (Some(item), Some(group)) = (self.item(&item), result.last_mut()) {
+                group.push(item);
+            }
+        }
+        groups(result)
+    }
+
+    fn item(&self, id: &str) -> Option<MenuItem> {
+        let is_drive = |(item, _): &(Location, bool)| item.parent() == Some(Location::ThisPc);
+        match id {
+            "sort-by" => return Some(sort_by()),
+            "group-by" => return Some(group_by()),
+            "open-with" => return self.open_with(),
+            "7-zip" => return self.seven_zip().filter(|_| !self.items.iter().any(is_drive)),
+            _ => {}
+        }
+        if let Some(custom) = self.settings.commands.get(id) {
+            return Some(MenuItem::Named(custom.name.clone(), Action::Custom(id.to_string())));
+        }
+        let command = Command::from_id(id).filter(|command| self.applies(*command))?;
+        let text = match (command, self.usual_handler, self.left) {
+            (Command::Open, Some(name), _) => {
+                Some(self.translations.format(Text::OpenWithProgram, &[("name", name)]))
+            }
+            (Command::CompareToLeft, _, Some(left)) => {
+                let name = left.name().unwrap_or_default();
+                Some(self.translations.format(Text::CompareToNamed, &[("name", name)]))
+            }
+            _ => None,
+        };
+        Some(match text {
+            Some(text) => MenuItem::Named(text, Action::Command(command)),
+            None => MenuItem::Command(command),
+        })
+    }
+
+    /// Whether a command makes sense for the selection.
+    fn applies(&self, command: Command) -> bool {
+        if command.program().is_some_and(|program| !(self.is_available)(program)) {
+            return false;
+        }
+        let count = self.items.len();
+        let has_folder = self.items.iter().any(|(_, is_folder)| *is_folder);
+        // Comparing needs two of the same kind.
+        let is_like_left = || {
+            let is_left = |(item, _): &(Location, bool)| Some(item) == self.left;
+            self.left.is_some() && (count == 1) && (!self.items.iter().any(is_left))
+        };
+        match command {
+            Command::EditWithVim | Command::SendToBluetooth => (count > 0) && (!has_folder),
+            Command::SelectLeft => count == 1,
+            Command::CompareToLeft => is_like_left(),
+            Command::CompareSelected => count == 2,
+            Command::OpenInNewTab => has_folder,
+            // These apply to one folder: the current one, or that selected.
+            command if HERE.contains(&command) || (command == Command::OpenInExplorer) => {
+                (count == 0) || ((count == 1) && has_folder)
+            }
+            _ => true,
+        }
+    }
+
+    fn open_with(&self) -> Option<MenuItem> {
+        if self.items.iter().any(|(_, is_folder)| *is_folder) || self.items.is_empty() {
+            return None;
+        }
+        let named = |handler: &Handler| {
+            MenuItem::Named(handler.name.clone(), Action::OpenWith(handler.id.clone()))
+        };
+        let handlers = self.handlers.iter().map(named).collect();
+        // Windows can only ask about one file at a time.
+        let other = if self.items.len() == 1 { &[Command::ChooseProgram][..] } else { &[] };
+        let items = groups(vec![handlers, commands(other)]);
+        (!items.is_empty()).then_some(MenuItem::Submenu(Text::MenuOpenWith, items))
+    }
+
+    fn seven_zip(&self) -> Option<MenuItem> {
+        use ArchiveAction::*;
+        if self.items.is_empty() || (!(self.is_available)(Program::SevenZip)) {
+            return None;
+        }
+        let item = |text: Text, name: &str, action: ArchiveAction| {
+            let text = self.translations.format(text, &[("name", name)]);
+            MenuItem::Named(text, Action::Archive(action))
+        };
+        let are_archives = self.items.iter().all(|(location, is_folder)| {
+            (!is_folder) && archive::is_archive(location.name().unwrap_or_default())
+        });
+        let name = archive::archive_name(self.items);
+        let mut extracting = Vec::new();
+        if are_archives {
+            // Each archive has a folder of its own.
+            let folder = if self.items.len() == 1 { name.as_str() } else { "*" };
+            if self.items.len() == 1 {
+                extracting.push(item(Text::ArchiveOpen, "", Open));
+            }
+            extracting.extend([
+                item(Text::ArchiveExtract, "", ExtractWithOptions),
+                item(Text::ArchiveExtractHere, "", ExtractHere),
+                item(Text::ArchiveExtractTo, folder, ExtractToFolder),
+                item(Text::ArchiveTest, "", Test),
+            ]);
+        }
+        let adding = vec![
+            item(Text::ArchiveAdd, "", AddWithOptions),
+            item(Text::ArchiveAddTo, &format!("{name}.7z"), Add7z),
+            item(Text::ArchiveAddTo, &format!("{name}.zip"), AddZip),
+        ];
+        Some(MenuItem::Submenu(Text::MenuSevenZip, groups(vec![extracting, adding])))
+    }
 }
 
 #[cfg(test)]
@@ -133,5 +358,124 @@ mod tests {
             MenuItem::Command(Command::Exit),
         ];
         assert_eq!(items, expected);
+    }
+
+    struct Example {
+        items: Vec<(Location, bool)>,
+        left: Option<Location>,
+        settings: Settings,
+        handlers: Vec<Handler>,
+        missing: Vec<Program>,
+    }
+
+    /// Names ending in `\` are folders.
+    fn selecting(names: &[&str]) -> Example {
+        let item = |name: &&str| {
+            (Location::path(r"C:\work").child(name.trim_end_matches('\\')), name.ends_with('\\'))
+        };
+        Example {
+            items: names.iter().map(item).collect(),
+            left: None,
+            settings: Settings::default(),
+            handlers: vec![Handler { name: "Notepad".to_string(), id: "np".to_string() }],
+            missing: vec![],
+        }
+    }
+
+    impl Example {
+        /// The menu as text, with the items of submenus following a `>`.
+        fn menu(&self) -> Vec<String> {
+            fn names(items: &[MenuItem]) -> Vec<String> {
+                let name = |item: &MenuItem| match item {
+                    MenuItem::Command(command) => command.id().to_string(),
+                    MenuItem::Named(name, _) => name.clone(),
+                    MenuItem::Separator => "-".to_string(),
+                    MenuItem::Submenu(text, items) => {
+                        format!("{} > {}", text.key(), names(items).join(", "))
+                    }
+                };
+                items.iter().map(name).collect()
+            }
+            let context = Context {
+                translations: &Translations::uk_english(),
+                settings: &self.settings,
+                items: &self.items,
+                handlers: &self.handlers,
+                usual_handler: (self.items.len() == 1).then_some("Notepad"),
+                left: self.left.as_ref(),
+                is_available: &|program| !self.missing.contains(&program),
+            };
+            names(&context.menu())
+        }
+
+        fn has(&self, item: &str) -> bool {
+            self.menu().iter().any(|name| name == item)
+        }
+    }
+
+    #[test]
+    fn a_file() {
+        let example = selecting(&["notes.txt"]);
+        let menu = example.menu();
+        assert_eq!(menu[0], "Open with Notepad");
+        assert_eq!(menu[1], "menu.open-with > Notepad, -, choose-program");
+        let archive = "menu.seven-zip > Add to archive…, Add to “notes.7z”, Add to “notes.zip”";
+        assert!(example.has(archive), "{menu:?}");
+        assert!(example.has("edit-with-vim") && example.has("select-left"));
+        assert!((!example.has("compare-selected")) && (!example.has("cmder-here")));
+    }
+
+    #[test]
+    fn everything_required_is_in_the_menus() {
+        // With every program present, nothing usual may be missing for good.
+        let mut example = selecting(&["notes.txt"]);
+        example.left = Some(Location::path(r"C:\other.txt"));
+        for item in ["Compare to “other.txt”", "send-to-bluetooth", "create-shortcut"] {
+            assert!(example.has(item), "{item}");
+        }
+        for item in ["copy-as-path", "delete", "delete-permanently", "rename", "properties"] {
+            assert!(example.has(item), "{item}");
+        }
+        let background = selecting(&[]);
+        for item in ["new-shortcut", "cygwin-here", "hg-workbench", "open-in-explorer"] {
+            assert!(background.has(item), "{item}");
+        }
+        for kind in MenuKind::ALL {
+            assert!(kind.usual_items().iter().all(|item| is_known_item(item)));
+        }
+    }
+
+    #[test]
+    fn missing_programs_are_left_out() {
+        let mut example = selecting(&["a.zip"]);
+        assert!(example.menu().iter().any(|item| item.contains("Extract to “a\\”")));
+        example.missing = Program::ALL.to_vec();
+        let menu = example.menu();
+        assert!((!example.has("edit-with-vim")) && (!menu.iter().any(|item| item.contains("zip"))));
+        assert!(!menu.windows(2).any(|pair| (pair[0] == "-") && (pair[1] == "-")));
+        let mut example = selecting(&[]);
+        example.missing = Program::ALL.to_vec();
+        assert!((!example.has("cmder-here")) && example.has("open-in-explorer"));
+    }
+
+    #[test]
+    fn folders_and_mixtures() {
+        let folder = selecting(&["src\\"]);
+        assert!(folder.has("open-in-new-tab") && folder.has("terminal-here"));
+        assert!(!folder.has("edit-with-vim"));
+        let two = selecting(&["src\\", "docs\\"]);
+        assert!(two.has("compare-selected") && (!two.has("terminal-here")));
+        let mixture = selecting(&["src\\", "a.zip"]);
+        assert!((!mixture.has("edit-with-vim")) && mixture.has("open-in-new-tab") == false);
+        assert!(!mixture.menu().iter().any(|item| item.contains("Extract")));
+    }
+
+    #[test]
+    fn customised_menus() {
+        let mut example = selecting(&["a.txt"]);
+        let text = "[menus]\nfile = ['cut', '-', 'mine', '-', '-']\n\
+                    [commands.mine]\nname = 'Mine'\nprogram = 'x'";
+        example.settings = Settings::from_text(text).0;
+        assert_eq!(example.menu(), ["cut", "-", "Mine"]);
     }
 }

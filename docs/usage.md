@@ -1,6 +1,6 @@
 # Using Aptus
 
-Copy `aptus.exe` to any folder and run it.  Nothing needs installing.  Aptus keeps [two files](files.md) next to itself.
+Copy `aptus.exe` to any folder and run it.  Nothing needs installing.  Aptus keeps [its files](files.md) next to itself.
 
 To open a folder in a new tab, give its path on the command line: `aptus.exe H:\folder`.  If Aptus is already running, the existing window comes forward and opens the tab.
 
@@ -41,6 +41,22 @@ The tree shows your own folders (Desktop, Documents and so on), then This PC.
 - Renaming never replaces another file.  Tabs showing a renamed folder follow it.
 - Long copies show Windows' own progress window, and carry on if Aptus is closed.
 
+## Right-click menus
+
+There are separate menus for files, for folders (in the list or tree), and for the empty space in a folder.  Items that do not apply, or whose program is not installed, are left out.
+
+- **Open with \<program\>** uses the program that normally opens that type of file.  The **Open with** submenu lists others.
+- **7-Zip** offers extracting if every selected file is an archive, and adding to a new archive in any case.
+- **Select left side to compare** remembers a file or folder.  Then use **Compare to …** on another, in any tab, to open both in Beyond Compare.  With two items selected, **Compare** does so directly.
+- **Cmder, Cygwin shell, Terminal** and **PowerShell here**, and **Hg Workbench**, start in the folder you clicked, or in the current folder if you clicked empty space.  They are also in the Tools menu.
+- **Show more options** opens the old Windows menu, for everything selected or for the folder itself.
+
+"Check external commands" in the Tools menu lists where each program was found, or everywhere that was searched.
+
+## Settings
+
+"Edit settings" in the Tools menu opens [`aptus.toml`](files.md#aptustoml), creating it if needed.  There you can choose what each right-click menu contains and in what order, give the location of programs that Aptus did not find, and add commands of your own.  Changes apply when you return to Aptus.
+
 ## Folders that cannot be opened
 
 If a folder is missing or its drive is unavailable, the tab says why and stays where it is.  Aptus keeps trying, and shows the folder as soon as it can.  "Go to the nearest available folder" goes up to the first folder that can be opened.
@@ -76,7 +92,9 @@ Folders on local disks update almost at once.  Network drives, and drives that c
 | Ctrl+A | Select all |
 | Ctrl+Shift+C | Copy as path |
 | Ctrl+H | Show hidden files |
+| Alt+Enter | Properties |
 | Shift+F10 | Show more options (the old Windows menu) |
+| F1 | List of keyboard shortcuts |
 | Alt, or Alt and a letter | Open the menu bar |
 
 The extra buttons on some mice go back and forward.

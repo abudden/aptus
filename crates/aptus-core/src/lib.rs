@@ -3,6 +3,7 @@
 //! Nothing in this crate may depend on Windows, so that all of it can be
 //! tested on Linux and reused by a future Linux front end.
 
+pub mod archive;
 pub mod command;
 pub mod file_list;
 pub mod format;
@@ -12,7 +13,9 @@ pub mod listings;
 pub mod location;
 pub mod menu;
 pub mod operation;
+pub mod programs;
 pub mod session;
+pub mod settings;
 pub mod state;
 pub mod store;
 pub mod timing;

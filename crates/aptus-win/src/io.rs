@@ -13,7 +13,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM,
 };
@@ -22,6 +22,7 @@ use windows::Win32::System::Diagnostics::Debug::{
     SetThreadErrorMode, SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX,
 };
 
+use crate::external::{self, Handlers, SettingsNews};
 use crate::shell::{self, Drive};
 use crate::win::Mailbox;
 
@@ -31,6 +32,14 @@ pub enum Job {
     /// Find the closest folder above this one that can be opened.
     FindNearest(Location),
     Icon(String),
+    /// Read `aptus.toml` and look for the programs used by menus, unless the
+    /// file has not changed since the time given.
+    ReadSettings {
+        path: PathBuf,
+        known: Option<Option<SystemTime>>,
+    },
+    /// Find what can open a type of file, given its extension with the dot.
+    FindHandlers(String),
     Save {
         path: PathBuf,
         text: String,
@@ -58,6 +67,11 @@ pub enum Reply {
         path: String,
         icon: i32,
     },
+    Settings(SettingsNews),
+    Handlers {
+        extension: String,
+        handlers: Handlers,
+    },
     Saved(io::Result<()>),
 }
 
@@ -79,6 +93,8 @@ impl Io {
         let thread = match &job {
             Job::Read(location) | Job::FindNearest(location) => location.root(),
             Job::Icon(path) => format!("icons {}", Location::path(path).root()),
+            Job::ReadSettings { .. } => "programs".to_string(),
+            Job::FindHandlers(_) => "handlers".to_string(),
             Job::Save { .. } => "save".to_string(),
         };
         let mut threads = self.threads.borrow_mut();
@@ -127,6 +143,13 @@ fn perform(job: Job) -> Option<Reply> {
             Some(Reply::Nearest { wanted, found })
         }
         Job::Icon(path) => shell::own_icon(&path).map(|icon| Reply::Icon { path, icon }),
+        Job::ReadSettings { path, known } => {
+            external::read_settings(&path, known).map(Reply::Settings)
+        }
+        Job::FindHandlers(extension) => {
+            let handlers = external::handlers_for(&extension);
+            Some(Reply::Handlers { extension, handlers })
+        }
         Job::Save { path, text } => save(&path, &text, false).map(Reply::Saved),
     }
 }

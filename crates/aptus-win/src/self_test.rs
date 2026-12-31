@@ -8,11 +8,16 @@ use aptus_core::command::Command;
 use aptus_core::helper_protocol::Request;
 use aptus_core::listings::Failure;
 use aptus_core::location::Location;
+use aptus_core::menu::{Action, MenuItem};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, SetTimer};
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::WindowsAndMessaging::{
+    DestroyWindow, GetWindow, PostMessageW, SetTimer, GW_CHILD, WM_KEYDOWN,
+};
 
 use crate::app::{App, Options, TEST_TIMER};
 use crate::{log, shell};
@@ -53,6 +58,17 @@ fn at(folder: &Path, name: &str) -> Location {
 
 fn is_at(app: &App, folder: &Path, name: &str) -> bool {
     here(app) == at(folder, name)
+}
+
+/// The items of the right-click menu for the selection.
+fn menu_texts(app: &App) -> Vec<String> {
+    let text = |item: &MenuItem| match item {
+        MenuItem::Command(command) => app.command_text(*command),
+        MenuItem::Named(text, _) => text.clone(),
+        MenuItem::Submenu(text, _) => app.translations.get(*text).to_string(),
+        MenuItem::Separator => String::new(),
+    };
+    app.context_menu().iter().map(text).collect()
 }
 
 /// The names shown on the active side, headings excluded.
@@ -377,6 +393,121 @@ const CHECKS: &[Check] = &[
         },
     },
     Check {
+        name: "looks for other programs",
+        act: |app, _| app.navigate(Location::ThisPc),
+        expect: |app, _| !app.external.found.borrow().is_empty(),
+    },
+    Check {
+        name: "leaves out programs that are missing",
+        act: |app, folder| {
+            app.navigate(at(folder, "work"));
+        },
+        expect: |app, folder| {
+            if !is_at(app, folder, "work") || names(app).is_empty() {
+                return false;
+            }
+            app.select_names(&["renamed"]);
+            let menu = menu_texts(app);
+            menu.contains(&"Copy as path".to_string())
+                && (!menu.contains(&"Cmder here".to_string()))
+        },
+    },
+    Check {
+        name: "uses the settings as soon as they are saved",
+        act: |app, folder| {
+            let settings = format!(
+                "[programs]\n7-zip = '{0}'\nbeyond-compare = '{0}'\ncygwin = '{0}'\n\
+                 [menus]\nfile = ['mine', 'compare-to-left', '7-zip', 'cygwin-here', 'open']\n\
+                 [commands.mine]\nname = 'Mine'\nprogram = 'mine.exe'\narguments = ['{{path}}']",
+                folder.join(r"files\file2.txt").display(),
+            );
+            let _ = fs::write(folder.join("aptus.toml"), settings);
+            app.check_settings();
+        },
+        expect: |app, _| {
+            app.external.settings.borrow().commands.contains_key("mine")
+                && app.external.is_available(aptus_core::programs::Program::Cygwin)
+        },
+    },
+    Check {
+        name: "starts programs with the right files",
+        act: |app, folder| {
+            app.external.recorded.replace(Some(Vec::new()));
+            app.navigate(at(folder, "files"));
+        },
+        expect: |app, folder| {
+            let folder = &folder.join("files");
+            if !names(app).contains(&"file10.txt".to_string()) {
+                return false;
+            }
+            app.external.recorded.replace(Some(Vec::new()));
+            app.select_names(&["file2.txt"]);
+            app.run(Command::SelectLeft);
+            app.run(Command::CygwinHere);
+            app.select_names(&["file10.txt"]);
+            let texts = menu_texts(app);
+            app.run(Command::CompareToLeft);
+            app.act(Action::Archive(aptus_core::archive::ArchiveAction::AddZip));
+            app.act(Action::Custom("mine".to_string()));
+            let recorded = app.external.recorded.take().unwrap_or_default();
+            let path = |name: &str| folder.join(name).to_string_lossy().into_owned();
+            let arguments: Vec<_> =
+                recorded.iter().map(|launch| launch.arguments.clone()).collect();
+            (texts == ["Mine", "Compare to “file2.txt”", "7-Zip", "Open"])
+                && recorded.iter().all(|launch| launch.folder == folder.to_string_lossy())
+                && (arguments
+                    == [
+                        vec!["-i".into(), "/Cygwin-Terminal.ico".into(), "-".into()],
+                        vec![path("file2.txt"), path("file10.txt")],
+                        vec![
+                            "a".into(),
+                            "-tzip".into(),
+                            "--".into(),
+                            path("file10.zip"),
+                            path("file10.txt"),
+                        ],
+                        vec![path("file10.txt")],
+                    ])
+        },
+    },
+    Check {
+        name: "lists what was found",
+        act: |app, _| app.run(Command::CheckPrograms),
+        expect: |app, _| {
+            let report = app.programs_report();
+            crate::report::find().is_ok()
+                && report.contains("Beyond Compare: found")
+                && report.contains("Cmder: NOT FOUND")
+        },
+    },
+    Check {
+        name: "Escape closes the list",
+        act: |_, _| {
+            // SAFETY: the calls accept any window handle.
+            unsafe {
+                if let Ok(edit) =
+                    crate::report::find().and_then(|window| GetWindow(window, GW_CHILD))
+                {
+                    let _ = PostMessageW(
+                        Some(edit),
+                        WM_KEYDOWN,
+                        WPARAM(VK_ESCAPE.0 as usize),
+                        LPARAM(0),
+                    );
+                }
+            }
+        },
+        expect: |_, _| crate::report::find().is_err(),
+    },
+    Check {
+        name: "creates a shortcut",
+        act: |app, _| {
+            app.select_names(&["file2.txt"]);
+            app.run(Command::CreateShortcut);
+        },
+        expect: |app, _| names(app).contains(&"file2.txt - Shortcut.lnk".to_string()),
+    },
+    Check {
         name: "lists the drives",
         act: |app, _| app.navigate(Location::ThisPc),
         expect: |app, _| !names(app).is_empty(),
@@ -460,7 +591,8 @@ pub fn run() {
     }));
     PROGRESS.set(Some(progress));
     let state_file = folder.join("aptus-state.toml");
-    crate::app::run(Options { folders: Vec::new(), state_file, is_self_test: true });
+    let settings_file = folder.join("aptus.toml");
+    crate::app::run(Options { folders: Vec::new(), state_file, settings_file, is_self_test: true });
     let _ = fs::remove_dir_all(&folder);
     let passed = progress.has_passed.get();
     log::write(if passed { "Self-test passed" } else { "Self-test FAILED" });

@@ -711,15 +711,14 @@ impl App {
             position = POINT { x: area.left + self.scale(40), y: area.bottom };
             let _ = ClientToScreen(list, &mut position);
         }
-        self.menu_position.set(position);
-        let items = if self.selection().is_empty() {
-            aptus_core::menu::background_menu()
-        } else {
-            aptus_core::menu::item_menu()
+        // Commands that open a folder in another program use the one chosen.
+        let folder = match self.selection().as_slice() {
+            [(location, entry)] if entry.is_folder => Some(location.clone()),
+            _ => None,
         };
-        if let Some(command) = self.show_menu(&items, position) {
-            self.run(command);
-        }
+        self.menu_folder.replace(folder);
+        self.show_context_menu(position);
+        self.menu_folder.replace(None);
     }
 }
 
