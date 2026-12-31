@@ -2,6 +2,7 @@
 
 use aptus_core::command::Command;
 use aptus_core::i18n::Text;
+use aptus_core::location::Location;
 use aptus_core::menu::{Action, MenuItem};
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
@@ -166,7 +167,12 @@ impl App {
     }
 
     pub fn menu_bar(&self) -> Vec<(Text, Vec<MenuItem>)> {
-        aptus_core::menu::menu_bar(&|program| self.external.is_available(program))
+        let places = self.bookmarks.borrow().favourites.clone();
+        let names: Vec<(String, String)> =
+            places.iter().map(|place| (self.short_name(place), self.place_name(place))).collect();
+        let favourites: Vec<(String, Location)> =
+            aptus_core::bookmarks::menu_names(&names).into_iter().zip(places).collect();
+        aptus_core::menu::menu_bar(&|program| self.external.is_available(program), &favourites)
     }
 
     /// Opens a menu of the menu bar, and its neighbours if the user moves

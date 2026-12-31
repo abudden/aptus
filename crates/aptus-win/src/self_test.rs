@@ -521,6 +521,39 @@ const CHECKS: &[Check] = &[
         },
     },
     Check {
+        name: "adds a favourite and goes to it",
+        act: |app, folder| {
+            app.navigate(at(folder, "live"));
+            app.run(Command::ToggleFavourite);
+            app.navigate(at(folder, "files"));
+            let bar = app.menu_bar();
+            let favourites =
+                bar.iter().find(|(title, _)| *title == aptus_core::i18n::Text::MenuFavourites);
+            let last = favourites.and_then(|(_, items)| items.last().cloned());
+            if let Some(MenuItem::Named(_, action)) = last {
+                app.act(action);
+            }
+        },
+        expect: |app, folder| is_at(app, folder, "live") && (!names(app).is_empty()),
+    },
+    Check {
+        name: "keeps pinned folders above the tree, or in it",
+        act: |app, _| app.run(Command::TogglePin),
+        expect: |app, folder| {
+            let live = at(folder, "live");
+            let is_first = |app: &App| {
+                app.tree_rows(0).first().is_some_and(|row| row.is_pinned && (row.location == live))
+            };
+            let is_fixed = app.fixed_pins(0).iter().any(|(_, pin)| *pin == live);
+            let is_fixed_only = is_fixed && (!is_first(app));
+            app.run(Command::KeepPinsVisible);
+            let is_in_tree = app.fixed_pins(0).is_empty() && is_first(app);
+            app.run(Command::KeepPinsVisible);
+            app.run(Command::TogglePin);
+            is_fixed_only && is_in_tree && app.fixed_pins(0).is_empty() && (!is_first(app))
+        },
+    },
+    Check {
         name: "splits the tab, and uses the other side",
         act: |app, folder| {
             app.navigate(at(folder, "files"));

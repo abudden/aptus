@@ -43,6 +43,8 @@ pub enum Hot {
     Splitter(usize),
     /// The path above one side of a split tab.
     Heading(usize),
+    /// A pinned folder above the tree of a side.
+    Pin(usize, usize),
 }
 
 /// Where the reactive parts are, and what the mouse is doing to them.
@@ -62,7 +64,7 @@ pub struct Areas {
     pub status: RECT,
 }
 
-fn contains(area: &RECT, point: POINT) -> bool {
+pub fn contains(area: &RECT, point: POINT) -> bool {
     (point.x >= area.left)
         && (point.x < area.right)
         && (point.y >= area.top)
@@ -453,6 +455,7 @@ impl App {
                 FillRect(dc, &splitter, theme.panel);
                 self.add_hot(splitter, Hot::Splitter(side));
             }
+            self.draw_pins(dc, side, &pane.location);
             let Some(failure) = self.failure_of(&pane.location) else {
                 continue;
             };
@@ -493,6 +496,33 @@ impl App {
                 left = button.right + self.scale(8);
             }
         }
+    }
+
+    /// Draws the pinned folders that stay above a tree, and a line below them.
+    unsafe fn draw_pins(&self, dc: HDC, side: usize, current: &Location) {
+        let theme = self.theme();
+        let pins = self.fixed_pins(side);
+        for (index, (area, location)) in pins.iter().enumerate() {
+            let hot = Hot::Pin(side, index);
+            let is_drop = *self.dragging.spot.borrow() == Some(Spot::Tree(side, location.clone()));
+            let fill = if is_drop || (self.chrome.hovered.get() == Some(hot)) {
+                theme.hover
+            } else if location == current {
+                theme.selection
+            } else {
+                theme.background
+            };
+            self.draw_fixed_pin(dc, *area, location, fill);
+            self.add_hot(*area, hot);
+        }
+        if let Some((area, _)) = pins.last() {
+            let top = area.bottom + self.scale(2);
+            FillRect(dc, &RECT { top, bottom: top + 1, ..*area }, theme.line);
+        }
+    }
+
+    fn pin_at(&self, side: usize, index: usize) -> Option<Location> {
+        self.fixed_pins(side).into_iter().nth(index).map(|(_, location)| location)
     }
 
     /// Draws the path above one side of a split tab.  The active side is the
@@ -636,6 +666,12 @@ impl App {
         match pressed {
             Some(Hot::Command(command)) => self.run(command),
             Some(Hot::CloseTab(index)) => self.close_tab(index),
+            Some(Hot::Pin(side, index)) => {
+                if let Some(location) = self.pin_at(side, index) {
+                    self.activate_side(side);
+                    self.navigate(location);
+                }
+            }
             Some(Hot::Retry(side)) => {
                 if let Some(location) = self.location_of(side) {
                     self.read(&location);
@@ -654,9 +690,20 @@ impl App {
         if let Some(Hot::Tab(index) | Hot::CloseTab(index)) = self.hot_at(point) {
             self.close_tab(index);
         }
+        if let Some(Hot::Pin(side, index)) = self.hot_at(point) {
+            self.open_in_new_tabs(self.pin_at(side, index).into_iter().collect());
+        }
     }
 
     pub fn right_clicked(&self, point: POINT) {
+        if let Some(Hot::Pin(side, index)) = self.hot_at(point) {
+            let mut position = point;
+            // SAFETY: the window handle is ours and the point is live.
+            let _ = unsafe { ClientToScreen(self.window.get(), &mut position) };
+            if let Some(location) = self.pin_at(side, index) {
+                self.folder_menu(side, location, position);
+            }
+        }
         if let Some(Hot::Tab(index) | Hot::CloseTab(index)) = self.hot_at(point) {
             self.change(|session| session.activate(index));
             let mut position = point;

@@ -440,6 +440,10 @@ impl App {
     pub fn act(&self, action: Action) {
         match action {
             Action::Command(command) => self.run(command),
+            Action::Go(place) => {
+                self.navigate(place);
+                self.focus_list();
+            }
             Action::Archive(action) => self.run_archive(action),
             Action::OpenWith(program) => {
                 let paths = self.selected_paths();

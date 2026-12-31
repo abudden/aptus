@@ -194,6 +194,13 @@ Every action is a `Command` in the core, with an identifier and default shortcut
 
 A new tab shows the same folder as the current one, on the grounds that the next folder is often nearby.  This PC was the alternative.
 
+### Favourites and pinned folders
+
+- Both lists are the same in every tab, and are saved in `aptus-state.toml`, because they are changed from menus.  `aptus.toml` is only ever changed by the user.
+- Pinned folders are links that cannot be opened in place, as the same folder is also in the tree below.  Opening them in place would let the pinned area grow without limit.
+- They are drawn by `chrome` while they stay on screen, and are otherwise ordinary rows of the tree.
+- Both lists follow a folder that is renamed in Aptus.
+
 ### Views and split tabs
 
 - The view belongs to one side of a tab, like its sorting, and is kept when going to another folder.  The alternative was to return to details in every new folder.  That was rejected because the change would itself be automatic.

@@ -22,6 +22,14 @@ The tree shows your own folders (Desktop, Documents and so on), then This PC.
 - Drag the gap beside the tree to change its width, or press F9 to hide it in this tab.
 - With the keyboard, Up and Down move, Right opens, Left closes, and Enter goes to the folder.
 
+### Pinned folders
+
+"Pin to top of tree", in the Favourites menu or when right-clicking a folder, puts a link to that folder above the tree, in every tab.  Clicking it goes to the folder.  Pinned folders stay on screen while the tree scrolls, unless you turn off "Keep pinned folders visible" in the View menu for that tab.  If there are too many to fit in half the height, the rest scroll with the tree.
+
+## Favourites
+
+The Favourites menu lists folders in the order you added them.  Ctrl+D adds the current folder, or removes it if it is already there.  Right-clicking a folder offers the same.
+
 ## Files
 
 - Click a column heading to sort by it, and again to reverse the order.  Folders always come first, and `file2` comes before `file10`.
@@ -87,6 +95,7 @@ Folders on local disks update almost at once.  Network drives, and drives that c
 | F6 | Go to the other side of a split tab |
 | F8 | Split the tab, or keep only the active side |
 | F9 | Show or hide the directory tree |
+| Ctrl+D | Add the current folder to Favourites, or remove it |
 | Alt+D or Ctrl+E | Edit address |
 | Enter | Open |
 | Ctrl+Enter | Open in new tab |
