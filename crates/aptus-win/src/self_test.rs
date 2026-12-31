@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GetWindow, PostMessageW, SetTimer, GW_CHILD, WM_KEYDOWN,
+    DestroyWindow, GetWindow, PostMessageW, SetTimer, GW_CHILD, WM_KEYDOWN, WM_SETTEXT,
 };
 
 use crate::app::{App, Options, TEST_TIMER};
@@ -69,6 +69,12 @@ fn menu_texts(app: &App) -> Vec<String> {
         MenuItem::Separator => String::new(),
     };
     app.context_menu().iter().map(text).collect()
+}
+
+/// Replaces the text in the address box.
+fn type_address(app: &App, text: &str) {
+    let text = crate::win::wide(text);
+    crate::win::send(app.address.get(), WM_SETTEXT, 0, text.as_ptr() as isize);
 }
 
 /// The names shown on the active side, headings excluded.
@@ -518,6 +524,73 @@ const CHECKS: &[Check] = &[
         expect: |app, _| {
             app.run(Command::DarkMode);
             !app.theme().is_dark
+        },
+    },
+    Check {
+        name: "completes a path with Tab",
+        act: |app, folder| {
+            app.run(Command::EditAddress);
+            type_address(app, &format!(r"{}\LI", folder.display()));
+            app.complete_address();
+        },
+        expect: |app, folder| {
+            let text = crate::win::text_of_control(app.address.get());
+            text == format!(r"{}\live\", folder.display())
+        },
+    },
+    Check {
+        name: "goes to a typed folder, relative to the current one",
+        act: |app, folder| {
+            app.navigate(at(folder, r"files\sub"));
+            type_address(app, "../../live");
+            app.open_typed_address();
+        },
+        expect: |app, folder| is_at(app, folder, "live"),
+    },
+    Check {
+        name: "goes to a typed folder that does not exist",
+        act: |app, folder| {
+            type_address(app, &format!("{}/none/", folder.display()));
+            app.open_typed_address();
+        },
+        expect: |app, folder| is_at(app, folder, "none"),
+    },
+    Check {
+        name: "runs a typed command in the current folder",
+        act: |app, folder| {
+            app.navigate(at(folder, "live"));
+            app.external.recorded.replace(Some(Vec::new()));
+            type_address(app, "dir \"a b\" /w");
+            app.open_typed_address();
+        },
+        expect: |app, folder| {
+            let is_right = app.external.recorded.borrow().iter().flatten().any(|launch| {
+                (launch.program == "cmd.exe")
+                    && (launch.raw == r#"/s /k "dir "a b" /w""#)
+                    && (launch.folder == folder.join("live").to_string_lossy())
+            });
+            if is_right {
+                app.external.recorded.replace(None);
+            }
+            is_right && is_at(app, folder, "live")
+        },
+    },
+    Check {
+        name: "starts a program that has its own window without a console",
+        act: |app, _| {
+            app.external.recorded.replace(Some(Vec::new()));
+            type_address(app, "> notepad a b.txt");
+            app.open_typed_address();
+        },
+        expect: |app, _| {
+            let is_right = app.external.recorded.borrow().iter().flatten().any(|launch| {
+                launch.program.to_lowercase().ends_with(r"\notepad.exe")
+                    && (launch.raw == "a b.txt")
+            });
+            if is_right {
+                app.external.recorded.replace(None);
+            }
+            is_right
         },
     },
     Check {

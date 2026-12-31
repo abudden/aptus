@@ -104,7 +104,7 @@ name.letter = A name cannot contain {letter}
 
 helper.not-running = the part of Aptus that does this is not running
 
-folder.missing = This folder no longer exists
+folder.missing = This folder does not exist
 folder.unavailable = This folder is not available
 folder.denied = You do not have permission to open this folder
 folder.waiting = Aptus will show it as soon as it can be opened.
@@ -162,10 +162,14 @@ report.advice = Commands for programs that were not found are left out of the me
 
 settings.unreadable = aptus.toml could not be understood, so it is being ignored:
 settings.unknown-program = aptus.toml: there is no program called “{name}”
+settings.shell = aptus.toml: the arguments of the shell must contain {command}
 settings.unknown-item = aptus.toml: there is no menu item or command called “{name}”
 
 status.settings = aptus.toml has a mistake in it.  See Tools, Check external commands.
 status.cannot-run = Could not start {name}: {reason}
+status.no-matches = Nothing starts with that
+status.command-needs-folder = Commands can only be run in a folder
+status.command-needs-drive = cmd.exe cannot run in a folder starting with “\\”.  Use a drive letter, or choose another shell in the settings.
 status.left-selected = “{name}” will be compared to whatever you choose next
 
 new.shortcut = New shortcut

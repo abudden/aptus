@@ -194,6 +194,12 @@ Every action is a `Command` in the core, with an identifier and default shortcut
 
 A new tab shows the same folder as the current one, on the grounds that the next folder is often nearby.  This PC was the alternative.
 
+### The address box
+
+- Typed text is looked up in the background.  If a full path takes longer than 0.4 seconds, the tab goes there anyway and shows that it is waiting, as for any slow drive.  A full path that does not exist is treated in the same way, not as a command.
+- Commands run with `cmd.exe /k`, which leaves its window open.  The alternative, `/c`, would close the window before any results could be read.  Programs that have their own windows are recognised first and started directly, so they leave no empty console behind.
+- Tab lists several matches in the status bar.  A pop-up list was the alternative, but needs more keys and covers the files.
+
 ### Favourites and pinned folders
 
 - Both lists are the same in every tab, and are saved in `aptus-state.toml`, because they are changed from menus.  `aptus.toml` is only ever changed by the user.

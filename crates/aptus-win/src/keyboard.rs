@@ -83,6 +83,11 @@ pub fn handle(app: &App, message: &MSG) -> bool {
                 app.open_typed_address();
                 return true;
             }
+            let is_plain = !(is_down(VK_CONTROL) || is_down(VK_SHIFT) || is_down(VK_MENU));
+            if is_address && is_plain && (code == VK_TAB.0) {
+                app.complete_address();
+                return true;
+            }
             if is_address && (code == VK_ESCAPE.0) {
                 app.show_address();
                 app.focus_list();
@@ -92,7 +97,6 @@ pub fn handle(app: &App, message: &MSG) -> bool {
                 app.finish_editing(code == VK_RETURN.0);
                 return true;
             }
-            let is_plain = !(is_down(VK_CONTROL) || is_down(VK_SHIFT) || is_down(VK_MENU));
             if let Some(side) = app.tree_side_of(message.hwnd).filter(|_| is_plain) {
                 if app.tree_key(side, code) {
                     return true;
