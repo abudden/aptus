@@ -420,6 +420,7 @@ impl App {
             usual_handler: handlers.usual.as_deref().filter(|_| items.len() == 1),
             left: left.as_ref(),
             is_available: &|program| self.external.is_available(program),
+            is_on_phone: self.is_on_phone(),
         }
         .menu()
     }

@@ -72,6 +72,19 @@ F8 splits the tab, so that each side has its own tree and list.  The path above 
 - Renaming never replaces another file.  Tabs showing a renamed folder follow it.
 - Long copies show Windows' own progress window, and carry on if Aptus is closed.
 
+## Phones
+
+A phone connected by USB appears in This PC and in the directory tree, once it is unlocked and set to share files.  Its folders are written like `phone:Pixel\Internal storage\DCIM`, which can also be typed in the address box, or kept as a favourite.
+
+- **Copy** files to and from a phone by dragging, or with Ctrl+C and Ctrl+V.  Files on a phone can be pasted or dropped only in Aptus, not in other programs.
+- Files are always copied, never moved, even if they were cut.  A lost connection could otherwise lose them.
+- **Delete** always asks first, because phones have no Recycle Bin.
+- **Opening** a file opens a copy of it.  Changes to the copy are not sent back, so it is marked as read-only.  The copies are in your temporary folder, in folders with names that start with `aptus-phone-`.
+
+Renaming, creating folders, properties, and the commands for other programs are not available on phones.
+
+If the phone is disconnected or locked, its tabs wait for it to return.
+
 ## Right-click menus
 
 There are separate menus for files, for folders (in the list or tree), and for the empty space in a folder.  Items that do not apply, or whose program is not installed, are left out.

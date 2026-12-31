@@ -25,6 +25,7 @@ use windows::Win32::System::Diagnostics::Debug::{
 use crate::address::Found;
 use crate::external::{self, Handlers, SettingsNews};
 use crate::overlays::{self, OverlayIcon};
+use crate::phones;
 use crate::shell::{self, Drive};
 use crate::win::Mailbox;
 
@@ -34,6 +35,8 @@ pub enum Job {
     /// Find the closest folder above this one that can be opened.
     FindNearest(Location),
     Icon(String),
+    /// Look for phones that have been connected or removed.
+    FindPhones,
     /// Read `aptus.toml` and look for the programs used by menus, unless the
     /// file has not changed since the time given.
     ReadSettings {
@@ -86,6 +89,8 @@ pub enum Reply {
         path: String,
         icon: i32,
     },
+    /// Different phones are connected, so This PC must be read again.
+    PhonesChanged,
     Settings(SettingsNews),
     Handlers {
         extension: String,
@@ -124,6 +129,7 @@ impl Io {
             Job::Look { root, .. } => format!("address {root}"),
             Job::Complete { folder, .. } => format!("address {}", folder.root()),
             Job::Icon(path) => format!("icons {}", Location::path(path).root()),
+            Job::FindPhones => "phones".to_string(),
             Job::OverlayIcons { .. } => "overlays".to_string(),
             Job::ReadSettings { .. } => "programs".to_string(),
             Job::FindHandlers(_) => "handlers".to_string(),
@@ -158,22 +164,25 @@ fn perform(job: Job) -> Option<Reply> {
     match job {
         Job::Read(Location::ThisPc) => {
             let started = Instant::now();
-            let (drives, places) = (shell::drives(), shell::known_places());
+            let drives = [shell::drives(), phones::connected()].concat();
+            let places = shell::known_places();
             Some(Reply::Drives { drives, places, taken: started.elapsed() })
         }
         Job::Read(location) => {
             let started = Instant::now();
-            let result = read_folder(&location).map_err(|error| classify(&location, &error));
+            let result = read_folder(&location);
             Some(Reply::Read { location, result, taken: started.elapsed() })
         }
         Job::FindNearest(wanted) => {
-            let can_open = |place: &Location| match place.as_path() {
-                Some(path) => std::fs::read_dir(path).is_ok(),
-                None => true,
+            let can_open = |place: &Location| match place {
+                Location::ThisPc => true,
+                Location::Path(path) => std::fs::read_dir(path).is_ok(),
+                Location::Phone(_) => phones::read_folder(place).is_ok(),
             };
             let found = wanted.ancestors().into_iter().find(can_open)?;
             Some(Reply::Nearest { wanted, found })
         }
+        Job::FindPhones => phones::find().then_some(Reply::PhonesChanged),
         Job::Icon(path) => shell::own_icon(&path).map(|icon| Reply::Icon { path, icon }),
         Job::ReadSettings { path, known } => {
             external::read_settings(&path, known).map(Reply::Settings)
@@ -215,9 +224,19 @@ pub fn save(path: &Path, text: &str, is_final: bool) -> Option<io::Result<()>> {
     Some(aptus_core::store::save(path, text))
 }
 
-fn read_folder(location: &Location) -> io::Result<Vec<Entry>> {
+/// Reads a folder on a disk or a phone.
+pub fn read_folder(location: &Location) -> Result<Vec<Entry>, Failure> {
+    match location {
+        Location::Phone(_) => phones::read_folder(location),
+        Location::Path(path) => read_path(path).map_err(|error| classify(location, &error)),
+        // The drives are listed in another way.
+        Location::ThisPc => Err(Failure::Missing),
+    }
+}
+
+fn read_path(path: &str) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
-    for item in std::fs::read_dir(location.as_path().unwrap_or_default())? {
+    for item in std::fs::read_dir(path)? {
         let item = item?;
         // On Windows this comes with the listing, so it costs no extra access.
         let details = item.metadata()?;

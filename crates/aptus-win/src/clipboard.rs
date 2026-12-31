@@ -119,10 +119,44 @@ pub fn copy_files(owner: HWND, paths: &[String], effect: Effect) {
     }
 }
 
+/// The locations of items on a phone, one on each line.  Having no paths, they
+/// can only be pasted in Aptus.
+fn phone_format() -> u32 {
+    // SAFETY: the name is a static string.
+    unsafe { RegisterClipboardFormatW(w!("Aptus Explorer phone items")) }
+}
+
+/// Replaces the contents of the clipboard with items on a phone.
+pub fn copy_phone_items(owner: HWND, places: &[String]) {
+    if let Some(clipboard) = Clipboard::open(owner) {
+        // SAFETY: it is open.
+        let _ = unsafe { EmptyClipboard() };
+        clipboard.put(phone_format(), &bytes_of(&wide(&places.join("\n"))));
+    }
+}
+
 /// Whether there are files that could be pasted.
 pub fn has_files() -> bool {
-    // SAFETY: the call has no memory safety requirements.
-    unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32) }.is_ok()
+    let has = |format: u32| {
+        // SAFETY: the call has no memory safety requirements.
+        unsafe { IsClipboardFormatAvailable(format) }.is_ok()
+    };
+    has(CF_HDROP.0 as u32) || has(phone_format())
+}
+
+/// The items on a phone that are on the clipboard, which must be open.
+unsafe fn phone_items() -> Option<Vec<String>> {
+    let memory = HGLOBAL(GetClipboardData(phone_format()).ok()?.0);
+    let start = GlobalLock(memory) as *const u16;
+    if start.is_null() {
+        return None;
+    }
+    let units = std::slice::from_raw_parts(start, GlobalSize(memory) / 2);
+    let length = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
+    let text = String::from_utf16_lossy(&units[..length]);
+    let _ = GlobalUnlock(memory);
+    let items: Vec<String> = text.lines().map(str::to_string).collect();
+    (!items.is_empty()).then_some(items)
 }
 
 /// The files on the clipboard, and whether they were copied or cut.
@@ -130,6 +164,9 @@ pub fn files(owner: HWND) -> Option<(Vec<String>, Effect)> {
     let _clipboard = Clipboard::open(owner)?;
     // SAFETY: the clipboard stays open while its data is read.
     unsafe {
+        if let Some(items) = phone_items() {
+            return Some((items, Effect::Copy));
+        }
         let data = GetClipboardData(CF_HDROP.0 as u32).ok()?;
         let paths = paths_in(HDROP(data.0));
         let mut effect = Effect::Copy;

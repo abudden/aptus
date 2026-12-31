@@ -72,6 +72,7 @@ drive.local = Local disk
 drive.removable = Removable disk
 drive.network = Network drive
 drive.optical = Optical disc
+drive.phone = Phone or other device
 
 group.folders = Folders ({count})
 group.plain = Files without an extension ({count})
@@ -174,6 +175,8 @@ status.cannot-run = Could not start {name}: {reason}
 status.no-matches = Nothing starts with that
 status.command-needs-folder = Commands can only be run in a folder
 status.command-needs-drive = cmd.exe cannot run in a folder starting with “\\”.  Use a drive letter, or choose another shell in the settings.
+status.phone-copy = “{name}” is a copy.  Changes to it are not sent back to the phone.
+status.phone-copies = These {count} files are copies.  Changes to them are not sent back to the phone.
 status.left-selected = “{name}” will be compared to whatever you choose next
 
 new.shortcut = New shortcut

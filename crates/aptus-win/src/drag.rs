@@ -6,12 +6,13 @@ use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 use windows::core::{implement, Ref, Result, BOOL, HRESULT};
 use windows::Win32::Foundation::{
-    DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, E_INVALIDARG, HWND, POINT,
-    POINTL, S_OK,
+    DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, E_INVALIDARG,
+    E_NOTIMPL, HWND, OLE_E_ADVISENOTSUPPORTED, POINT, POINTL, S_OK,
 };
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{
-    CoCreateInstance, IDataObject, CLSCTX_INPROC_SERVER, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL,
+    CoCreateInstance, IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA,
+    CLSCTX_INPROC_SERVER, DVASPECT_CONTENT, FORMATETC, STGMEDIUM, TYMED_HGLOBAL,
 };
 use windows::Win32::System::Ole::{
     DoDragDrop, IDropSource, IDropSource_Impl, IDropTarget, IDropTarget_Impl, RegisterDragDrop,
@@ -24,7 +25,7 @@ use windows::Win32::System::SystemServices::{
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     CLSID_DragDropHelper, IDropTargetHelper, ILFindLastID, ILFree, IShellFolder, SHBindToParent,
-    SHDoDragDrop, SHParseDisplayName, HDROP,
+    SHCreateDataObject, SHDoDragDrop, SHParseDisplayName, HDROP,
 };
 
 use crate::app::{App, APP};
@@ -46,6 +47,8 @@ pub enum Spot {
 #[derive(Default)]
 pub struct Dragging {
     items: RefCell<Vec<Location>>,
+    /// Items being dragged from a phone.  Other programs cannot accept them.
+    from_phone: RefCell<Vec<Location>>,
     /// Where the pointer is, and since when.
     pub spot: RefCell<Option<Spot>>,
     since: Cell<Option<Instant>>,
@@ -109,6 +112,51 @@ fn files_in(data: &IDataObject) -> Vec<Location> {
     }
 }
 
+/// Something to drag that other programs can make no use of.  Windows can
+/// supply this itself, but Wine cannot.
+#[implement(IDataObject)]
+struct NoData;
+
+// The methods take these arguments because Windows defines them that way.
+#[allow(non_snake_case)]
+impl IDataObject_Impl for NoData_Impl {
+    fn GetData(&self, _format: *const FORMATETC) -> Result<STGMEDIUM> {
+        Err(DV_E_FORMATETC.into())
+    }
+
+    fn GetDataHere(&self, _format: *const FORMATETC, _medium: *mut STGMEDIUM) -> Result<()> {
+        Err(DV_E_FORMATETC.into())
+    }
+
+    fn QueryGetData(&self, _format: *const FORMATETC) -> HRESULT {
+        DV_E_FORMATETC
+    }
+
+    fn GetCanonicalFormatEtc(&self, _from: *const FORMATETC, _to: *mut FORMATETC) -> HRESULT {
+        E_NOTIMPL
+    }
+
+    fn SetData(&self, _: *const FORMATETC, _: *const STGMEDIUM, _: BOOL) -> Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn EnumFormatEtc(&self, _direction: u32) -> Result<IEnumFORMATETC> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn DAdvise(&self, _: *const FORMATETC, _: u32, _: Ref<IAdviseSink>) -> Result<u32> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+
+    fn DUnadvise(&self, _connection: u32) -> Result<()> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+
+    fn EnumDAdvise(&self) -> Result<IEnumSTATDATA> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+}
+
 /// Decides when a drag ends, where Windows does not do so itself.
 #[implement(IDropSource)]
 struct Source;
@@ -169,7 +217,7 @@ impl IDropTarget_Impl for Target_Impl {
         let (Some(app), Some(data)) = (APP.get(), data.as_ref()) else {
             return Ok(());
         };
-        app.dragging.items.replace(files_in(data));
+        app.dragging.items.replace(app.dragged_items(data));
         // SAFETY: `effect` is supplied by Windows for the length of the call.
         unsafe {
             *effect = answer(app.dragged_over(point(position), keys), *effect);
@@ -219,7 +267,7 @@ impl IDropTarget_Impl for Target_Impl {
         let (Some(app), Some(data)) = (APP.get(), data.as_ref()) else {
             return Ok(());
         };
-        let items = files_in(data);
+        let items = app.dragged_items(data);
         // SAFETY: as above.
         unsafe {
             let chosen = answer(app.dragged_over(point(position), keys), *effect);
@@ -248,6 +296,21 @@ impl App {
     /// Drags files until they are dropped somewhere.  They must all be in the
     /// same folder.
     pub fn start_drag(&self, items: &[Location]) {
+        if items.iter().any(Location::is_on_phone) {
+            self.dragging.from_phone.replace(items.to_vec());
+            // SAFETY: the arguments are optional.  The object is empty, as
+            // the items have no form that other programs could use.
+            let data = unsafe {
+                SHCreateDataObject::<Option<&IDataObject>, IDataObject>(None, None, None)
+            };
+            let data = data.unwrap_or_else(|_| NoData.into());
+            if let Err(error) = self.drag_data(&data) {
+                crate::log::write(&format!("Dragging failed: {error}"));
+            }
+            self.dragging.from_phone.take();
+            self.drag_ended();
+            return;
+        }
         let ids: Vec<ItemId> =
             items.iter().filter_map(Location::as_path).filter_map(ItemId::of).collect();
         let Some(first) = ids.first() else {
@@ -267,6 +330,16 @@ impl App {
             crate::log::write(&format!("Dragging failed: {error}"));
         }
         self.drag_ended();
+    }
+
+    /// The items being dragged over the window.
+    fn dragged_items(&self, data: &IDataObject) -> Vec<Location> {
+        let from_phone = self.dragging.from_phone.borrow().clone();
+        if from_phone.is_empty() {
+            files_in(data)
+        } else {
+            from_phone
+        }
     }
 
     fn drag_data(&self, data: &IDataObject) -> Result<()> {

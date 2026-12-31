@@ -39,6 +39,10 @@ mod overlay_process;
 #[cfg(windows)]
 mod overlays;
 #[cfg(windows)]
+mod phone_process;
+#[cfg(windows)]
+mod phones;
+#[cfg(windows)]
 mod popup;
 #[cfg(windows)]
 mod report;
@@ -67,6 +71,10 @@ const HELPER_OPTION: &str = "--shell-helper";
 #[cfg(windows)]
 const OVERLAY_OPTION: &str = "--icon-overlays";
 
+/// The hidden option that looks at phones.
+#[cfg(windows)]
+const PHONE_OPTION: &str = "--phones";
+
 /// The hidden option that carries out one file operation.
 #[cfg(windows)]
 const OPERATION_OPTION: &str = "--file-operation";
@@ -94,6 +102,10 @@ fn main() {
     }
     if has(OVERLAY_OPTION) {
         overlay_process::run(has(SELF_TEST_OPTION));
+        return;
+    }
+    if has(PHONE_OPTION) {
+        phone_process::run();
         return;
     }
     if has(OPERATION_OPTION) {

@@ -136,6 +136,7 @@ pub enum DriveKind {
     Removable,
     Network,
     Optical,
+    Phone,
 }
 
 /// A drive, as listed in This PC.

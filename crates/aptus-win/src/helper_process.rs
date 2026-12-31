@@ -215,7 +215,7 @@ unsafe fn handle_request(window: HWND, request: Request) {
             }
         }
         // These go to a process of their own.
-        Request::FindOverlays { .. } => {}
+        Request::FindOverlays { .. } | Request::FindPhones | Request::ReadPhone { .. } => {}
         // Not `abort`, which Windows would report as our own fault handling;
         // this behaves like an extension that misuses memory.
         Request::Crash => std::ptr::null_mut::<u8>().write_volatile(0),

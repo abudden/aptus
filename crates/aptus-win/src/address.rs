@@ -8,7 +8,7 @@ use aptus_core::address::{self, Completion};
 use aptus_core::file_list::Entry;
 use aptus_core::i18n::Text;
 use aptus_core::location::Location;
-use aptus_core::windows_path;
+use aptus_core::{phone, windows_path};
 use std::path::{Path, PathBuf};
 use windows::core::w;
 use windows::Win32::Storage::FileSystem::{SearchPathW, FILE_FLAGS_AND_ATTRIBUTES};
@@ -52,6 +52,18 @@ pub struct Pending {
 /// Converts typed text to a location, relative to a folder.  This resolves
 /// `..` without touching the disk.
 fn resolve(typed: &str, folder: &Location) -> Option<Location> {
+    let plain = typed.trim().trim_matches('"').replace('/', "\\");
+    if phone::is_on_phone(&plain) {
+        return Some(Location::from_text(&plain));
+    }
+    if !address::is_absolute(typed) {
+        match folder {
+            // There is nothing for the name to be relative to.
+            Location::ThisPc => return None,
+            Location::Phone(_) => return Some(folder.child(plain.trim_end_matches('\\'))),
+            Location::Path(_) => {}
+        }
+    }
     let typed = PathBuf::from(windows_path::normalise(typed)?);
     let path = match folder.as_path() {
         Some(folder) => Path::new(folder).join(typed),
@@ -70,8 +82,19 @@ pub fn look(typed: &str, folder: &Location) -> Found {
     };
     let command = address::forced_command(typed);
     let place = resolve(typed, folder).filter(|_| command.is_none());
-    if let Some(place) = &place {
-        let path = Path::new(place.as_path().unwrap_or_default());
+    if let Some(place) = place.as_ref().filter(|place| place.is_on_phone()) {
+        let is_folder = crate::io::read_folder(place).is_ok();
+        let is_full = phone::is_on_phone(typed.trim().trim_matches('"'));
+        if is_folder || is_full {
+            return if is_folder {
+                Found::Folder(place.clone())
+            } else {
+                Found::Missing(place.clone())
+            };
+        }
+    }
+    if let Some(place @ Location::Path(path)) = &place {
+        let path = Path::new(path);
         match std::fs::metadata(path) {
             Ok(details) if details.is_dir() => return Found::Folder(place.clone()),
             Ok(_) if !has_program_extension(path) => return Found::Document(place.clone()),
@@ -239,7 +262,7 @@ impl App {
         }
         let viewed = self.viewed_folder();
         let folder = if folder.is_empty() { Some(viewed) } else { resolve(folder, &viewed) };
-        if let Some(folder) = folder.filter(|folder| folder.as_path().is_some()) {
+        if let Some(folder) = folder.filter(|folder| *folder != Location::ThisPc) {
             self.io().start(Job::Complete { typed, folder });
         }
     }

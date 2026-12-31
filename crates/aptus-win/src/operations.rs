@@ -3,13 +3,14 @@
 use aptus_core::i18n::Text;
 use aptus_core::location::Location;
 use aptus_core::operation::{
-    check_name, numbered_name, BadName, Change, Done, Effect, Operation, Outcome, Undo,
+    check_name, drop_effect, numbered_name, BadName, Change, Done, Effect, Operation, Outcome, Undo,
 };
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::SystemTime;
 use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Controls::EM_SETSEL;
@@ -34,6 +35,10 @@ pub enum Finished {
         is_undo: bool,
         /// Whether the clipboard should be emptied, having been cut from.
         was_cut: bool,
+    },
+    /// Files have been copied from a phone to be opened.
+    Fetched {
+        outcome: Outcome,
     },
     Renamed {
         change: Change,
@@ -75,8 +80,39 @@ pub struct Operations {
 }
 
 impl App {
-    fn paths_of(locations: &[Location]) -> Vec<String> {
-        locations.iter().filter_map(Location::as_path).map(str::to_string).collect()
+    /// The items as they are given to an operation.
+    fn texts_of(locations: &[Location]) -> Vec<String> {
+        let items = locations.iter().filter(|location| **location != Location::ThisPc);
+        items.map(|location| location.text().to_string()).collect()
+    }
+
+    /// Opens copies of files on a phone, as other programs cannot reach them.
+    pub fn open_from_phone(&self, files: Vec<Location>) {
+        let mailbox = Mailbox::new(self.window.get());
+        let items = Self::texts_of(&files);
+        std::thread::spawn(move || {
+            let fetch = || {
+                // A new folder each time means that nothing is replaced.
+                let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+                let name = format!("aptus-phone-{}", since.unwrap_or_default().as_millis());
+                let folder = std::env::temp_dir().join(name);
+                std::fs::create_dir(&folder)?;
+                let folder = folder.to_string_lossy().into_owned();
+                let outcome = run_process(&Operation::Copy { items, folder })?;
+                for change in &outcome.changes {
+                    // Programs then warn anyone who tries to change a copy.
+                    let mut permissions = std::fs::metadata(&change.to)?.permissions();
+                    permissions.set_readonly(true);
+                    std::fs::set_permissions(&change.to, permissions)?;
+                }
+                Ok(outcome)
+            };
+            let outcome = fetch().unwrap_or_else(|error: std::io::Error| Outcome {
+                changes: Vec::new(),
+                failure: Some(error.to_string()),
+            });
+            mailbox.post(WM_FINISHED, Finished::Fetched { outcome });
+        });
     }
 
     /// Runs an operation in a process of its own.
@@ -107,19 +143,33 @@ impl App {
                 }
                 let folder = match &operation {
                     Operation::Copy { folder, .. } | Operation::Move { folder, .. } => {
-                        Some(Location::path(folder.as_str()))
+                        Some(Location::from_text(folder))
                     }
                     _ => None,
                 };
                 if let Some(folder) = folder {
                     let name = |change: &Change| {
-                        Location::path(change.to.as_str()).name().map(str::to_string)
+                        Location::from_text(&change.to).name().map(str::to_string)
                     };
                     let names = outcome.changes.iter().filter_map(name).collect();
                     self.await_items(Awaited { folder, names, rename: false });
                 }
                 if !is_undo {
                     self.remember_done(Done::after(&operation, &outcome));
+                }
+            }
+            Finished::Fetched { outcome } => {
+                let copies: Vec<Location> =
+                    outcome.changes.iter().map(|change| Location::from_text(&change.to)).collect();
+                for copy in &copies {
+                    self.open_with_helper(copy);
+                }
+                if !copies.is_empty() {
+                    let (one, many) = (Text::StatusPhoneCopy, Text::StatusPhoneManyCopies);
+                    self.mention(self.describe(&copies, one, many));
+                }
+                if let Some(reason) = &outcome.failure {
+                    self.tell_failure(reason);
                 }
             }
             Finished::Renamed { change, result, is_undo } => {
@@ -199,8 +249,10 @@ impl App {
     pub fn copy_selection(&self, is_cut: bool) {
         let items: Vec<Location> =
             self.selection().into_iter().map(|(location, _)| location).collect();
-        let paths = Self::paths_of(&items);
-        if !paths.is_empty() {
+        let paths = Self::texts_of(&items);
+        if items.iter().any(Location::is_on_phone) {
+            clipboard::copy_phone_items(self.window.get(), &paths);
+        } else if !paths.is_empty() {
             let effect = if is_cut { Effect::Move } else { Effect::Copy };
             clipboard::copy_files(self.window.get(), &paths, effect);
         }
@@ -208,17 +260,23 @@ impl App {
 
     pub fn paste_into(&self, folder: &Location) {
         if let Some((paths, effect)) = clipboard::files(self.window.get()) {
-            let items: Vec<Location> = paths.into_iter().map(Location::Path).collect();
+            let items: Vec<Location> = paths.iter().map(|text| Location::from_text(text)).collect();
             self.transfer(&items, folder, effect, effect == Effect::Move);
         }
     }
 
     /// Copies or moves files into a folder.
     pub fn transfer(&self, items: &[Location], folder: &Location, effect: Effect, was_cut: bool) {
-        let Some(folder) = folder.as_path().map(str::to_string) else {
+        let is_on_phone = folder.is_on_phone() || items.iter().any(Location::is_on_phone);
+        // Phones have rules of their own, even for files that were cut.
+        let allowed = drop_effect(items, folder, false, false);
+        let effect = if is_on_phone { allowed } else { Some(effect) };
+        let Some(effect) = effect.filter(|_| *folder != Location::ThisPc) else {
             return;
         };
-        let items = Self::paths_of(items);
+        let was_cut = was_cut && (effect == Effect::Move);
+        let folder = folder.text().to_string();
+        let items = Self::texts_of(items);
         let operation = match effect {
             Effect::Copy => Operation::Copy { items, folder },
             Effect::Move => Operation::Move { items, folder },
@@ -262,14 +320,12 @@ impl App {
     pub fn delete_selection(&self, is_permanent: bool) {
         let items: Vec<Location> =
             self.selection().into_iter().map(|(location, _)| location).collect();
-        // A whole drive can be selected in This PC, but not deleted.
-        let is_drive = |item: &Location| item.parent() == Some(Location::ThisPc);
-        if items.is_empty() || items.iter().any(is_drive) {
+        if items.is_empty() || items.iter().any(Location::is_whole_device) {
             return;
         }
         let has_bin = items.iter().all(shell::has_recycle_bin);
         let is_from_tree = self.menu_target.borrow().is_some();
-        let paths = Self::paths_of(&items);
+        let paths = Self::texts_of(&items);
         if is_permanent || (!has_bin) {
             let mut question =
                 self.describe(&items, Text::ConfirmDeleteOne, Text::ConfirmDeleteMany);
@@ -360,7 +416,8 @@ impl App {
             self.list_name_area(&entry.name)
         };
         let is_drive = location.parent() == Some(Location::ThisPc);
-        let Some(area) = area.filter(|_| !is_drive) else {
+        let is_possible = (!is_drive) && (!location.is_on_phone());
+        let Some(area) = area.filter(|_| is_possible) else {
             return;
         };
         let name = location.name().unwrap_or_default().to_string();

@@ -70,6 +70,10 @@ const CHANGE_TIMER: usize = 4;
 const CHECK_TIMER: usize = 5;
 pub const ADDRESS_TIMER: usize = 6;
 pub const OVERLAY_TIMER: usize = 7;
+const PHONE_TIMER: usize = 8;
+/// Connecting a phone causes several messages, and Windows then needs a moment
+/// to find out what it is.
+const PHONE_DELAY_MS: u32 = 1_000;
 
 /// How long to collect changes before reading the folders again.
 const CHANGE_DELAY_MS: u32 = 100;
@@ -809,6 +813,7 @@ impl App {
                     let _ = unsafe { InvalidateRect(Some(side.list.get()), None, false) };
                 }
             }
+            Reply::PhonesChanged => self.read(&Location::ThisPc),
             Reply::Settings(news) => self.settings_were_read(news),
             Reply::Handlers { extension, handlers } => self.handlers_found(extension, handlers),
             Reply::OverlayIcons(icons) => self.overlay_icons_loaded(icons),
@@ -943,6 +948,12 @@ impl App {
         }
     }
 
+    fn look_for_phones(&self) {
+        // SAFETY: the timer belongs to our window.
+        let _ = unsafe { KillTimer(Some(self.window.get()), PHONE_TIMER) };
+        self.io().start(Job::FindPhones);
+    }
+
     /// Looks at the settings again, unless the window is still being created.
     fn check_settings_later(&self) {
         if self.has_started.get() {
@@ -977,6 +988,7 @@ impl App {
         log::timing("Start to first complete paint", win::time_since_process_start());
         self.start_helper();
         self.check_settings();
+        self.look_for_phones();
         // SAFETY: the timer belongs to our window.
         unsafe { SetTimer(Some(self.window.get()), CHECK_TIMER, CHECK_INTERVAL_MS, None) };
         // The names of the drives are needed for tabs as well as This PC.
@@ -994,8 +1006,12 @@ impl App {
             DriveKind::Removable => Text::DriveRemovable,
             DriveKind::Network => Text::DriveNetwork,
             DriveKind::Optical => Text::DriveOptical,
+            DriveKind::Phone => Text::DrivePhone,
         });
         let name = drive.label.as_deref().unwrap_or(kind);
+        if drive.kind == DriveKind::Phone {
+            return name.to_string();
+        }
         self.translations.format(Text::DriveNamed, &[("name", name), ("letter", &letter)])
     }
 
@@ -1017,6 +1033,7 @@ impl App {
             Some(DriveKind::Removable) => Text::DriveRemovable,
             Some(DriveKind::Network) => Text::DriveNetwork,
             Some(DriveKind::Optical) => Text::DriveOptical,
+            Some(DriveKind::Phone) => Text::DrivePhone,
             None => return String::new(),
         };
         self.translations.get(text).to_string()
@@ -1032,11 +1049,11 @@ impl App {
         folder.child(&entry.name)
     }
 
-    /// The full path of a place, or its name if it has none.
+    /// The full path of a place, or whatever stands in for one.
     pub fn place_name(&self, location: &Location) -> String {
-        match location.as_path() {
-            Some(path) => path.to_string(),
-            None => self.translations.get(Text::PlaceThisPc).to_string(),
+        match location {
+            Location::ThisPc => self.translations.get(Text::PlaceThisPc).to_string(),
+            Location::Path(text) | Location::Phone(text) => text.clone(),
         }
     }
 
@@ -1063,8 +1080,13 @@ impl App {
     pub fn open_items(&self, items: Vec<(Location, Entry)>) {
         let (folders, files): (Vec<_>, Vec<_>) =
             items.into_iter().partition(|(_, entry)| entry.is_folder);
-        for (location, _) in files {
-            self.open_with_helper(&location);
+        let (on_phone, files): (Vec<_>, Vec<_>) =
+            files.into_iter().map(|(file, _)| file).partition(Location::is_on_phone);
+        for file in files {
+            self.open_with_helper(&file);
+        }
+        if !on_phone.is_empty() {
+            self.open_from_phone(on_phone);
         }
         match folders.as_slice() {
             [] => {}
@@ -1177,6 +1199,12 @@ impl App {
         }
     }
 
+    /// Whether commands would apply to something on a phone.
+    pub fn is_on_phone(&self) -> bool {
+        // The folder whose menu is open takes precedence over that viewed.
+        self.chosen_folder().is_on_phone()
+    }
+
     pub fn command_state(&self, command: Command) -> CommandState {
         let session = self.session.borrow();
         let tab = session.tab();
@@ -1189,7 +1217,7 @@ impl App {
             Command::CloseTab => (!tab.locked) && (session.tabs().len() > 1),
             Command::UndoCloseTab => session.can_undo_close(),
             Command::Undo => self.undo_text().is_some(),
-            Command::Paste => pane.location.as_path().is_some() && clipboard::has_files(),
+            Command::Paste => (pane.location != Location::ThisPc) && clipboard::has_files(),
             Command::NewFolder | Command::NewTextFile | Command::NewShortcut => {
                 pane.location.as_path().is_some()
             }
@@ -1198,6 +1226,7 @@ impl App {
             Command::GroupByType => pane.view == View::Details,
             _ => true,
         };
+        let is_enabled = is_enabled && (!(command.needs_path() && self.is_on_phone()));
         let is_checked = match command {
             Command::SplitView => tab.is_split(),
             Command::ViewDetails => pane.view == View::Details,
@@ -1267,6 +1296,9 @@ impl App {
                 session.up();
             }),
             Command::Refresh => {
+                if here == Location::ThisPc {
+                    self.look_for_phones();
+                }
                 self.show();
                 self.overlays_may_have_changed();
             }
@@ -1641,6 +1673,7 @@ unsafe extern "system" fn window_procedure(
             SAVE_TIMER => app.save_in_background(),
             CHANGE_TIMER => app.read_changes(),
             CHECK_TIMER => app.check_unwatched(),
+            PHONE_TIMER => app.look_for_phones(),
             OVERLAY_TIMER => app.ask_about_overlays(),
             ADDRESS_TIMER => app.stop_waiting_for_address(),
             TEST_TIMER => crate::self_test::tick(app),
@@ -1672,7 +1705,11 @@ unsafe extern "system" fn window_procedure(
         }
         WM_CHANGED => app.note_changes(receive::<Changed>(lparam)),
         // A drive has been added or removed.
-        WM_DEVICECHANGE => app.read(&Location::ThisPc),
+        WM_DEVICECHANGE => {
+            app.read(&Location::ThisPc);
+            // This starts the wait again if it had already begun.
+            SetTimer(Some(window), PHONE_TIMER, PHONE_DELAY_MS, None);
+        }
         WM_ACTIVATEAPP if (wparam.0 != 0) => {
             app.check_all();
             app.overlays_may_have_changed();

@@ -5,6 +5,7 @@
 //! permission dialogues.  These can load other vendors' extensions, so a crash
 //! must not affect the main window.  A copy also continues if Aptus is closed.
 
+use aptus_core::location::Location;
 use aptus_core::operation::{Change, Operation, Outcome};
 use std::cell::RefCell;
 use std::io::{BufRead, Write};
@@ -24,6 +25,7 @@ use windows::Win32::UI::Shell::{
     SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH,
 };
 
+use crate::phone_process::Finder;
 use crate::win::{pointer, wide};
 
 /// Carries out the operation given on standard input and reports the outcome
@@ -76,7 +78,17 @@ unsafe fn perform(operation: &Operation) -> Outcome {
         changes.borrow().iter().for_each(remove_bin_record);
     }
     let failure = result.err().map(|error| error.message());
-    Outcome { changes: changes.take(), failure }
+    let mut changes = changes.take();
+    if let Operation::Copy { folder, .. } = operation {
+        let folder = Location::from_text(folder);
+        if folder.is_on_phone() {
+            // Windows gives new items on a phone meaningless names.
+            for change in &mut changes {
+                change.to = folder.child(split(&change.from).1).text().to_string();
+            }
+        }
+    }
+    Outcome { changes, failure }
 }
 
 /// Renames an item, without ever replacing another.
@@ -92,8 +104,7 @@ fn flags(operation: &Operation) -> FILEOPERATION_FLAGS {
     match operation {
         Operation::Copy { items, folder } => {
             let is_same_folder = items.iter().any(|item| {
-                aptus_core::location::Location::path(item.as_str()).parent()
-                    == Some(aptus_core::location::Location::path(folder.as_str()))
+                Location::from_text(item).parent() == Some(Location::from_text(folder))
             });
             if is_same_folder {
                 // Make a duplicate with another name instead of asking.
@@ -118,7 +129,11 @@ fn flags(operation: &Operation) -> FILEOPERATION_FLAGS {
     }
 }
 
-unsafe fn item(path: &str) -> Result<IShellItem> {
+unsafe fn item(finder: &mut Finder, path: &str) -> Result<IShellItem> {
+    let location = Location::from_text(path);
+    if location.is_on_phone() {
+        return finder.find(&location);
+    }
     let path = wide(path);
     SHCreateItemFromParsingName(pointer(&path), None)
 }
@@ -127,13 +142,15 @@ unsafe fn perform_with_shell(
     operation: &Operation,
     changes: Rc<RefCell<Vec<Change>>>,
 ) -> Result<()> {
+    let mut finder = Finder::default();
+    let mut item = |path: &str| item(&mut finder, path);
     let shell: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
     shell.SetOperationFlags(flags(operation))?;
     let sink: IFileOperationProgressSink = Sink { changes }.into();
     shell.Advise(&sink)?;
     match operation {
         Operation::Copy { items, folder } => {
-            let folder = item(folder)?;
+            let folder = item(folder.as_str())?;
             for path in items {
                 shell.CopyItem(&item(path)?, &folder, None, None)?;
             }
@@ -179,13 +196,25 @@ unsafe fn perform_with_older_shell(
     operation: &Operation,
     changes: &RefCell<Vec<Change>>,
 ) -> Result<()> {
-    let run = |kind: u32, from: &[String], to: &str| {
+    // Only the self-test's phones have paths, which are all this can use.
+    let mut finder = Finder::default();
+    let mut path_of = |text: &str| -> Result<String> {
+        let location = Location::from_text(text);
+        if location.is_on_phone() {
+            finder.path_of(&location)
+        } else {
+            Ok(text.to_string())
+        }
+    };
+    let mut run = |kind: u32, from: &[String], to: &str| {
+        let from = from.iter().map(|text| path_of(text)).collect::<Result<Vec<_>>>()?;
+        let to = path_of(to)?;
         let list = |paths: &[String]| -> Vec<u16> {
             let mut list: Vec<u16> = paths.iter().flat_map(|path| wide(path)).collect();
             list.push(0);
             list
         };
-        let (from, to) = (list(from), list(&[to.to_string()]));
+        let (from, to) = (list(&from), list(&[to]));
         // The older flags are the lower half of the newer ones.
         let mut request = SHFILEOPSTRUCTW {
             wFunc: kind,
