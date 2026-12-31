@@ -119,7 +119,22 @@ These were proposed in the requirements review and stand unless the owner object
 - Core tests run on Linux, and a basic UI test runs under Wine.  Real shell extensions, phones, Bluetooth and network behaviour need a short checklist run on a Windows PC for each milestone.
 - The executable is unsigned, so Windows SmartScreen may warn when it is first run after being downloaded.
 
-## 9. Milestones
+## 9. Main window layout
+
+**Chosen by the owner:** the classic layout.  From top to bottom:
+
+1. The ordinary Windows title bar.
+2. A menu bar: File, Edit, View, Favourites, Tools and Help.
+3. A toolbar with Back, Forward and Up, labelled New Folder and New Text File buttons, the address bar and the filter box.
+4. The tabs, each showing its drive letter, and a pin if locked.
+5. The directory tree, with pinned folders in a separate area at the top, and the file list.  In a split tab, each side has its own tree, list and path heading, and the active side is highlighted.
+6. The status bar.
+
+**Alternative:** a compact layout with the tabs in the title bar and the menus behind a single button.  It leaves room for about two more rows of files, but Aptus would have to draw its own title bar.
+
+**What follows:** Windows has no documented way to make a menu bar dark, so Aptus will draw the menu bar itself, as it already does for its right-click menu.  That also lets it use the bundled font.
+
+## 10. Milestones
 
 Each is one or more pull requests, linked to an issue.
 
@@ -132,4 +147,4 @@ Each is one or more pull requests, linked to an issue.
 | **M4 Refinement** | Split view, locked and renamed tabs, Favourites, pinned folders, large icons, grouping, path completion, address bar commands, dark mode, then phone browsing, overlays and the filter box | All the requirements are met |
 | **M5 Linux** | Choose a toolkit and build the front end on the existing core | To be decided |
 
-Mocked-up screenshots of the main window accompany M0, with options for the owner to choose from before M1 begins.
+M1 begins once the prototype has been tried on Windows and the choices in section 1 are confirmed.
