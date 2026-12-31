@@ -2,6 +2,8 @@
 
 The prototype answers questions about speed and about the riskiest parts of the [design](design.md).  It is not a usable file explorer: it has no tabs, tree, or file operations.  It never changes your files, except through a command you choose from the old Windows menu.
 
+**Outcome: the approach is confirmed.**  On the owner's Windows 11 PC, the prototype met the speed targets that were measured, showed the old Windows menu with real extensions, and kept responding with the network disconnected.  M1 can begin.
+
 ## What to do on Windows
 
 Build it with `scripts/build.sh` (see [building.md](building.md)), then copy `dist/aptus.exe` to an ordinary folder on your PC.  SmartScreen may warn about it, because it is unsigned.
@@ -60,7 +62,13 @@ These come from normal use on Windows 11.  The program had been run recently, an
 | Our own right-click menu | 8 to 14 ms | 50 ms |
 | Recover from a helper crash | 38 to 46 ms | None |
 
-Still to be measured: starting after a restart, the old Windows menu, and an unavailable network drive.
+The owner also checked these by hand:
+
+- **Old Windows menu:** Edit with Vim, the 7-Zip submenu, opening an archive, and Hg Workbench on a folder all worked.
+- **Unavailable drive:** the window kept responding with `H:` disconnected.
+- **Dark mode:** acceptable.
+
+Not yet measured: starting after a restart, and how long the old Windows menu takes to appear.  Beyond Compare has not been specifically confirmed.
 
 ## What has been learnt
 
@@ -70,7 +78,7 @@ Still to be measured: starting after a restart, the old Windows menu, and an una
 - **Problems in the helper must be shown.**  That failure was at first only written to the log, so choosing "Show more options" appeared to do nothing.
 - **A crashed helper must end itself.**  At first, the system's crash handling kept the failed process alive, and Aptus noticed only at its 10 second limit.  The helper now exits as soon as a fault occurs.
 - **Column headers are drawn by Aptus** in both appearances, instead of relying on undocumented Windows themes.
-- **Not yet known:** real speed, how real extensions behave in the helper, and whether scroll bars turn dark.  These need the Windows checks above.
+- **Real extensions work in the helper process**, so the main window never needs to load them.
 
 ## Deliberate shortcuts
 

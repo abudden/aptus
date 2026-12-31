@@ -1,6 +1,6 @@
 # Design
 
-Status: Rust is agreed with the owner.  The other choices here are the working design, and the [M0 prototype](prototype.md) tests the riskiest of them.
+Status: Rust is agreed with the owner, and the [M0 prototype](prototype.md) has confirmed native controls and the helper process on Windows.  The other choices here are the working design.
 
 ## 1. Language and UI toolkit
 
@@ -149,4 +149,4 @@ Each is one or more pull requests, linked to an issue.
 | **M4 Refinement** | Split view, locked and renamed tabs, Favourites, pinned folders, large icons, grouping, path completion, address bar commands, dark mode, then phone browsing, overlays and the filter box | All the requirements are met |
 | **M5 Linux** | Choose a toolkit and build the front end on the existing core | To be decided |
 
-M1 begins once the prototype has been tried on Windows and the choices in section 1 are confirmed.
+M0 is complete.
