@@ -20,9 +20,9 @@ Please send back `aptus-timings.txt` and anything that looked or felt wrong.
 
 ## If it fails to start
 
-**Known problem:** on the owner's PC (Windows 11), the first version stopped responding as its window appeared, and closed after 5 to 10 seconds.  The cause is not yet known, and it does not happen under Wine.
+**Probably fixed:** on the owner's PC (Windows 11), the first version stopped responding as its window appeared, and closed after 5 to 10 seconds.  It failed before writing its first log line, which follows the first paint.  At that moment the status text was empty, and the program passed Windows an empty string with no memory behind it, which Wine tolerates.  The next version skips empty text, and all six diagnostic copies then worked on the same PC.  That fits, but the old fault was not captured directly, and the diagnostic copies do not start the helper, so a normal start still needs confirming.
 
-To investigate, run this from a command prompt in the program's folder:
+To investigate a failure, run this from a command prompt in the program's folder:
 
 ```
 aptus.exe --diagnose
@@ -32,7 +32,9 @@ It opens the window briefly six times, first normally and then with one part of 
 
 ## Results so far
 
-These are from Wine in a Linux container, so they show only that nothing is unexpectedly slow.  **They are not a substitute for measurements on Windows**, where virus scanning, real shell extensions and a colder start will all add time.
+### Under Wine
+
+These are from a Linux container, so they show only that nothing is unexpectedly slow.  **They are not a substitute for measurements on Windows**, where virus scanning, real shell extensions and a colder start will all add time.
 
 | Measurement | Under Wine | Target |
 | --- | --- | --- |
@@ -43,9 +45,22 @@ These are from Wine in a Linux container, so they show only that nothing is unex
 | Our own right-click menu | 10 ms | 50 ms |
 | Recover from a helper crash | 66 ms | None |
 
+### On the owner's PC
+
+These come from the first copy in a diagnostic run on Windows 11, which also spends a little time writing its log.  The program had been run recently.
+
+| Measurement | Windows | Target |
+| --- | --- | --- |
+| Start to window visible | 106 ms | None |
+| Start to first complete paint, showing 54 items | 158 ms | 150 ms if recently run |
+| Open a folder of 54 items during start-up | 51 ms | 50 ms for 1,000 files |
+
+Across the six copies, the first complete paint took between 125 ms and 332 ms.  The slowest was the last copy, for reasons not yet known.  Start-up after a restart, large folders and menus have not been measured yet.
+
 ## What has been learnt
 
 - **Native controls look workable.**  The list copes with 100,000 rows, and group headings work as ordinary rows that the arrow keys skip.
+- **Wine is not a sufficient test.**  It accepted something that very probably crashed the first version on Windows.
 - **A crashed helper must end itself.**  At first, the system's crash handling kept the failed process alive, and Aptus noticed only at its 10 second limit.  The helper now exits as soon as a fault occurs.
 - **Column headers are drawn by Aptus** in both appearances, instead of relying on undocumented Windows themes.
 - **Not yet known:** real speed, how real extensions behave in the helper, and whether scroll bars turn dark.  These need the Windows checks above.
