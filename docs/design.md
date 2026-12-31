@@ -1,0 +1,134 @@
+# Design
+
+Status: Rust is agreed with the owner.  The other choices here are the working design, and the M0 prototype tests the riskiest of them.  No application code has been written yet.
+
+## 1. Language and UI toolkit
+
+**Chosen:** Rust, starting with native Win32 controls through Microsoft's `windows` crates.  The owner has no preference between native and custom-drawn controls, so this was decided on speed, stability and access to the Windows shell.
+
+| Option | For | Against |
+| --- | --- | --- |
+| **Rust with native Win32 controls** (chosen) | Small and quick to start; memory safe; direct access to the shell; keyboard and accessibility support come with the controls | Windows only, so Linux needs a second front end; complete dark mode takes extra work |
+| Rust with Slint or egui | One UI for Windows and Linux; easy dark mode | Drag and drop, shell menus, and Explorer-like lists and trees need substantial custom work; more to load at startup |
+| Go with Fyne | Simple language; cross-platform | Draws its own controls through OpenGL; shell (COM) programming is awkward; looks least like a Windows program |
+| C++ with Win32 or Qt | The most mature route to the Windows shell | Memory errors are easier to introduce, and stability is a main aim |
+
+**What follows:** a Linux version needs its own front end, so everything that can be shared lives in a portable core (section 2).  Two known limitations need care:
+
+- Windows' fast "virtual" list [does not support its built-in grouping](https://learn.microsoft.com/en-us/windows/win32/controls/lvm-enablegroupview).  "Group by" would use our own heading rows.
+- Dark mode for these controls [relies partly on undocumented Windows features](https://learn.microsoft.com/en-us/answers/questions/1153309/is-microsoft-plans-to-support-dark-mode-in-its-own), so some parts would need custom drawing.
+
+If the prototype misses the speed targets or either limitation proves unworkable, the first fallback is to draw the affected control ourselves.  The second is to move the front end to Slint, which would also cover Linux.
+
+## 2. Structure
+
+- **`aptus-core`**: tabs, history, locking, tree state, sorting, grouping, path completion, menu definitions, configuration and translations.  It has no Windows code, so its tests run on Linux.
+- **`aptus-platform`**: interfaces for listing and watching folders, icons, file operations and launching programs, with a Windows implementation and a fake one for tests.  The fake can simulate slow, failing and vanishing drives.
+- **`aptus-win`**: the windows, controls and menus.  It contains as little logic as possible.
+- **Helper mode**: the same executable started with a hidden option, so there is still only one file to copy.  Third-party shell extensions are loaded only here.
+
+## 3. Locations
+
+**Chosen:** a tab points to a *location*, which is either a file system path or a folder on a connected device such as a phone.
+
+**Alternatives:** using plain paths everywhere is simpler, but phones normally have no drive letter or path, and adding them later would affect tabs, history, the tree and saved state.  Using Windows' general virtual folder system everywhere would support everything Explorer does, but brings back the slowness and crashes Aptus is meant to avoid.
+
+**What follows:**
+
+- The distinction exists from M1, although phone browsing itself arrives in M4.
+- Phones are accessed through the helper process, because device drivers can be slow or hang.
+- A disconnected phone behaves like an unavailable network drive: the tab waits for it.
+- Opening a file on a phone first copies it to a temporary folder.  Edits to that copy are not sent back, and Aptus must say so.
+- Commands that need a real path (terminals, Vim, 7-Zip, Beyond Compare, Copy as path) are omitted on phones.
+
+## 4. Directory tree state
+
+**Chosen:** each tab has its own set of expanded folders, saved between sessions.  In a split tab, each side has its own set.
+
+**Alternative:** one set shared by all tabs, rejected by the owner because unrelated tabs would make the tree too long.
+
+**What follows:**
+
+- A new tab starts with only the folders leading to its location expanded.
+- Undo close tab restores the tab's expanded folders.
+- Pinned folders and Favourites are shared by all tabs; only the option to keep pinned folders on screen is per tab.
+- Tabs share cached folder listings, so separate trees do not mean reading the disk repeatedly.
+
+## 5. Responsiveness and stability
+
+| Problem | Approach |
+| --- | --- |
+| Crashes | Third-party extensions run only in the helper process.  If it crashes or hangs, Aptus restarts it and the window is unaffected |
+| Slow to start | Show the window first, load only the visible tab, and load icons, overlays and the helper afterwards |
+| Slow right-click menu | Our menus are built from the configuration and cached registry lookups, with no extensions loaded.  "Show more options" asks the helper, so only that waits |
+| Needs F5 | Watch the open folders for changes.  Windows can [drop notifications when many changes arrive at once](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-readdirectorychangesw), and network servers vary, so also rescan after an overflow, when the window regains focus, and periodically on network drives |
+| Unavailable network drives | All disk access happens on background threads, kept separate for each drive or share, so one dead server cannot block other tabs.  Late results for a folder you have left are discarded |
+| Tree click opens the wrong folder | The target folder is fixed when the mouse button goes down.  Navigating never collapses folders or moves the tree under the pointer |
+| Unreliable Shift-Delete | Recycle and permanent delete are separate commands with explicit settings; neither checks the Shift key later |
+
+Tabs are saved shortly after each change, by writing a new file and swapping it into place, with the previous copy kept.  A crash should lose at most about a second of changes.
+
+Overlays are requested from the helper after a folder is displayed and drawn when they arrive.  They are optional: if they compromise speed or stability, they are dropped.
+
+### Speed targets
+
+These are starting points, to be revised after the prototype and measured on the owner's PC.
+
+| Action | Target |
+| --- | --- |
+| Start to a usable window with tabs restored | 300 ms, or 150 ms if recently run |
+| Open a local folder of 1,000 files | 50 ms |
+| Open a local folder of 10,000 files | 200 ms |
+| Switch tabs | 16 ms (one frame) |
+| Open the right-click menu | 50 ms |
+| Longest UI freeze with a network drive unavailable | 50 ms |
+
+## 6. Interpretation of the requirements
+
+These were proposed in the requirements review and stand unless the owner objects.
+
+| Requirement | Issue | Proposed interpretation |
+| --- | --- | --- |
+| Right-click menu "for a folder" | The list (New Folder, View, Sort by) fits the empty background of a folder.  Right-clicking a folder *item* also needs Open, Open in new tab, Cut, Copy, Rename and Delete | Three separate menus: file, folder item, and folder background.  Tree folders use the folder item menu |
+| Old Windows menu "where no customisation has been carried out" | Conflicts with the specified menus and with opening quickly, since building the old menu loads every extension | The menus listed in the requirements are the default.  The old menu is always available through "Show more options" |
+| Paste on a file | Unclear destination | Pastes into the folder being viewed |
+| Delete to Recycle Bin | Network drives normally have no Recycle Bin, so files are deleted permanently.  This matters for the owner's `H:` drive | Ask for confirmation whenever a plain Delete would be permanent |
+| Shift-Delete | Tablacus sometimes recycles instead | Always permanent, with one confirmation, and covered by an automated test |
+| Address bar: path or command | Text could be either | An existing path wins; otherwise run it as a command.  Prefixing with `>` forces a command |
+| Commands in the address bar | Shell not specified, and `cmd.exe` cannot use a `\\server\share` path as its current folder | Configurable shell, `cmd.exe` by default.  Warn on `\\server` paths instead of running in the wrong folder |
+| Tab key adds a trailing `/` | Windows uses `\` | Accept both when typing; insert `\` unless the path already uses `/` |
+| Wait for an unavailable folder | "Unavailable" and "deleted" need different handling | Show the reason in the tab with "Go to nearest available folder" and "Retry" buttons.  Load automatically when it returns.  Never change the tab's location unasked |
+| Undo close tab is Shift-Ctrl-W | Browsers use Ctrl-Shift-T | Support both |
+| Configuration next to the executable | Tab state changes constantly, and the folder may be read-only | Two files: `aptus.toml` for settings you edit and `aptus-state.toml` for tabs and tree state.  If the folder is read-only, say so clearly and carry on without saving |
+| Split view | Unclear which side the toolbar and address bar act on | They act on the active side, which is visibly highlighted |
+| Distinguishable 0/O/o and l/I/1 | Segoe UI, the Windows default, has near-identical `I` and `l`.  Menus drawn by Windows use the system font | Bundle an openly licensed font (candidate: Atkinson Hyperlegible) and draw our own menus with it.  "Show more options" and Windows dialogues keep the system font |
+| Edit with Vim, Cmder, Cygwin and so on | Install locations vary | Built-in detection that can be overridden in `aptus.toml`.  A "Check external commands" window lists what was found, what was not, and where it looked |
+
+## 7. Menu items needing care
+
+- **7-Zip:** rebuild the usual submenu ourselves and run 7-Zip's own program.
+- **Beyond Compare:** remember the left file in Aptus, then start Beyond Compare with both files.  A left file chosen in Explorer would not be shared with Aptus.
+- **Send to Bluetooth Device:** use Windows' own "Send to" entry.  This needs checking on a real PC with Bluetooth.
+- **Open with \<Name of App\>:** a cached registry lookup, so it should not slow the menu.
+
+## 8. Building and testing
+
+- `docker compose` will cross-compile the Windows executable on Ubuntu Server, using the MinGW ("GNU") target, which needs no Microsoft SDK download.  The alternative, the MSVC target, is closer to Microsoft's own tools and remains available if a problem appears.
+- A throw-away Rust program with a 100,000-row native list has been cross-compiled from Linux to a 265 KB executable.  It has not been run, and the Docker build has not been written yet.
+- Core tests run on Linux.  Real shell extensions, phones, Bluetooth and network behaviour need a short checklist run on a Windows PC for each milestone.
+- The executable is unsigned, so Windows SmartScreen may warn when it is first run after being downloaded.
+
+## 9. Milestones
+
+Each is one or more pull requests, linked to an issue.
+
+| Milestone | Contents | Finished when |
+| --- | --- | --- |
+| **M0 Prototype** | Docker build; list with 100,000 rows, headings, bundled font and dark mode; helper process showing the old menu; timing log | You have run it, and the stack and speed targets are confirmed |
+| **M1 Browsing** | Tabs, tree, details view, sorting, icons, address bar, Back/Forward/Up, saved state, live updates, unavailable drives | You can browse all day without F5 |
+| **M2 File operations** | Copy, move, delete, rename, New Folder, New Text File, drag and drop, Undo, status bar | It can replace Tablacus for basic use |
+| **M3 Menus** | All right-click menus, customisation, "Show more options", external command check | The menu requirements are complete |
+| **M4 Refinement** | Split view, locked and renamed tabs, Favourites, pinned folders, large icons, grouping, path completion, address bar commands, dark mode, then phone browsing, overlays and the filter box | All the requirements are met |
+| **M5 Linux** | Choose a toolkit and build the front end on the existing core | To be decided |
+
+Mocked-up screenshots of the main window accompany M0, with options for the owner to choose from before M1 begins.
