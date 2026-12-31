@@ -49,6 +49,10 @@ Press Alt+D or Ctrl+E to type in it, and Escape to leave it.
 - Anything else is run as a **command** in the current folder.  Put `>` first to run a command that has the same name as a file or folder.  Programs with their own windows start directly.  Others run in a `cmd.exe` window, which stays open to show the results.
 - `cmd.exe` cannot work in folders starting with `\\server`, so there Aptus explains this instead of running the command.  Another shell can be chosen in the [settings](files.md#aptustoml).
 
+## Pictures over icons
+
+Programs such as TortoiseHg can add small pictures to the icons, for example to show which files have been changed.  They appear shortly after the files, and never delay them.  They are checked again when a folder changes, when you return to Aptus, and when you press F5.  They can be turned off in the [settings](files.md#aptustoml).
+
 ## Filtering
 
 Type in the box on the right of the toolbar, or press Ctrl+F first, to show only the names in the current folder that contain that text.  Capital letters make no difference.  Enter or Down moves to the files and keeps the filter.  Escape, or the cross in the box, clears it.  Going to another folder clears it too.

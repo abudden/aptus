@@ -28,10 +28,16 @@ pub struct Helper {
 }
 
 impl Helper {
-    /// Starts a helper, whose events are posted to `mailbox` as `message`.
-    pub fn start(generation: u32, mailbox: Mailbox, message: u32) -> std::io::Result<Helper> {
+    /// Starts Aptus again with some options that make it a helper.  Its events
+    /// are posted to `mailbox` as `message`.
+    pub fn start(
+        options: &[&str],
+        generation: u32,
+        mailbox: Mailbox,
+        message: u32,
+    ) -> std::io::Result<Helper> {
         let mut child = Command::new(std::env::current_exe()?)
-            .arg(crate::HELPER_OPTION)
+            .args(options)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -96,7 +102,7 @@ impl App {
         self.helper.is_ready.set(false);
         let mailbox = Mailbox::new(self.window.get());
         // Replacing the old value ends any previous helper.
-        match Helper::start(generation, mailbox, WM_HELPER_EVENT) {
+        match Helper::start(&[crate::HELPER_OPTION], generation, mailbox, WM_HELPER_EVENT) {
             Ok(helper) => drop(self.helper.process.replace(Some(helper))),
             Err(error) => {
                 log::write(&format!("Could not start the helper: {error}"));
@@ -153,6 +159,8 @@ impl App {
                 let values = [("reason", reason.as_str())];
                 self.tell(self.translations.format(Text::StatusHelperProblem, &values));
             }
+            // These come from a process of their own.
+            Some(Event::OverlayIcons { .. } | Event::Overlays { .. }) => {}
             None => self.replace_helper("exited unexpectedly"),
         }
     }

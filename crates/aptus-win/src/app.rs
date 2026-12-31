@@ -44,6 +44,7 @@ use crate::helper_client::HelperState;
 use crate::io::{self, Io, Job, Reply};
 use crate::list::{list_procedure, Side, COLUMNS};
 use crate::operations::{Finished, Operations};
+use crate::overlays::Overlays;
 use crate::popup::Menus;
 use crate::shell::{Drive, DriveKind, TypeCache};
 use crate::theme::{self, Fonts, Theme};
@@ -60,6 +61,7 @@ pub const WM_FINISHED: u32 = WM_APP + 6;
 pub const WM_SKIP_HEADING: u32 = WM_APP + 4;
 /// Runs the command at the given position in `Command::ALL`.
 pub const WM_RUN_COMMAND: u32 = WM_APP + 5;
+pub const WM_OVERLAY_EVENT: u32 = WM_APP + 7;
 
 pub const HELPER_TIMER: usize = 1;
 const SAVE_TIMER: usize = 2;
@@ -67,6 +69,7 @@ pub const TEST_TIMER: usize = 3;
 const CHANGE_TIMER: usize = 4;
 const CHECK_TIMER: usize = 5;
 pub const ADDRESS_TIMER: usize = 6;
+pub const OVERLAY_TIMER: usize = 7;
 
 /// How long to collect changes before reading the folders again.
 const CHANGE_DELAY_MS: u32 = 100;
@@ -101,6 +104,7 @@ pub struct App {
     pub chrome: Chrome,
     pub menus: Menus,
     pub helper: HelperState,
+    pub overlays: Overlays,
     pub operations: Operations,
     pub external: External,
     pub dragging: Dragging,
@@ -182,6 +186,7 @@ pub fn run(options: Options) {
         }
         log::timing("Start to window visible", win::time_since_process_start());
         app.show();
+        app.overlays.is_test.set(options.is_self_test);
         if options.is_self_test {
             crate::self_test::start(app);
         }
@@ -223,6 +228,7 @@ impl App {
             chrome: Chrome::default(),
             menus: Menus::default(),
             helper: HelperState::default(),
+            overlays: Overlays::default(),
             operations: Operations::default(),
             dragging: Dragging::default(),
             cut: RefCell::default(),
@@ -805,6 +811,7 @@ impl App {
             }
             Reply::Settings(news) => self.settings_were_read(news),
             Reply::Handlers { extension, handlers } => self.handlers_found(extension, handlers),
+            Reply::OverlayIcons(icons) => self.overlay_icons_loaded(icons),
             Reply::Looked { typed, found } => self.address_was_looked_up(&typed, found),
             Reply::Completing { typed, entries } => self.address_was_completed(&typed, &entries),
             Reply::Saved(Ok(())) => {}
@@ -828,6 +835,7 @@ impl App {
             self.read(location);
         }
         if received.is_changed {
+            self.overlays_may_have_changed();
             self.show_known();
             if let Some(entries) = self.entries_of(location) {
                 let files = entries.iter().filter(|entry| !entry.is_folder);
@@ -1258,7 +1266,10 @@ impl App {
             Command::Up => self.change(|session| {
                 session.up();
             }),
-            Command::Refresh => self.show(),
+            Command::Refresh => {
+                self.show();
+                self.overlays_may_have_changed();
+            }
             Command::EditAddress => {
                 // SAFETY: the control is ours.
                 let _ = unsafe { SetFocus(Some(self.address.get())) };
@@ -1630,6 +1641,7 @@ unsafe extern "system" fn window_procedure(
             SAVE_TIMER => app.save_in_background(),
             CHANGE_TIMER => app.read_changes(),
             CHECK_TIMER => app.check_unwatched(),
+            OVERLAY_TIMER => app.ask_about_overlays(),
             ADDRESS_TIMER => app.stop_waiting_for_address(),
             TEST_TIMER => crate::self_test::tick(app),
             _ => {}
@@ -1663,9 +1675,11 @@ unsafe extern "system" fn window_procedure(
         WM_DEVICECHANGE => app.read(&Location::ThisPc),
         WM_ACTIVATEAPP if (wparam.0 != 0) => {
             app.check_all();
+            app.overlays_may_have_changed();
             app.check_settings_later();
         }
         WM_IO_REPLY => app.received(receive::<Reply>(lparam)),
+        WM_OVERLAY_EVENT => app.overlays_reported(receive(lparam)),
         WM_HELPER_EVENT => app.helper_reported(receive(lparam)),
         WM_SKIP_HEADING => app.skip_heading(lparam.0 as usize, wparam.0),
         WM_RUN_COMMAND => {

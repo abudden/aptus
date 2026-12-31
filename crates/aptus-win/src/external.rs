@@ -289,6 +289,7 @@ impl App {
         self.external.settings.replace(news.settings);
         self.external.problems.replace(news.problems);
         self.external.found.replace(news.found);
+        self.start_overlays();
         if self.external.wants_report.take() {
             let title = self.translations.command(Command::CheckPrograms);
             crate::report::show(self, title, &self.programs_report());

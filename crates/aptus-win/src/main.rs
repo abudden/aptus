@@ -35,6 +35,10 @@ mod operation_process;
 #[cfg(windows)]
 mod operations;
 #[cfg(windows)]
+mod overlay_process;
+#[cfg(windows)]
+mod overlays;
+#[cfg(windows)]
 mod popup;
 #[cfg(windows)]
 mod report;
@@ -59,6 +63,10 @@ mod win;
 #[cfg(windows)]
 const HELPER_OPTION: &str = "--shell-helper";
 
+/// The hidden option that looks for pictures to put over icons.
+#[cfg(windows)]
+const OVERLAY_OPTION: &str = "--icon-overlays";
+
 /// The hidden option that carries out one file operation.
 #[cfg(windows)]
 const OPERATION_OPTION: &str = "--file-operation";
@@ -82,6 +90,10 @@ fn main() {
     let has = |option: &str| arguments.iter().any(|argument| argument == option);
     if has(HELPER_OPTION) {
         helper_process::run();
+        return;
+    }
+    if has(OVERLAY_OPTION) {
+        overlay_process::run(has(SELF_TEST_OPTION));
         return;
     }
     if has(OPERATION_OPTION) {

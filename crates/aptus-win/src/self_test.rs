@@ -697,6 +697,19 @@ const CHECKS: &[Check] = &[
         },
     },
     Check {
+        name: "asks about pictures over icons",
+        act: |app, folder| {
+            let _ = fs::write(folder.join(r"live\a marked file.txt"), "x");
+            app.navigate(at(folder, "live"));
+        },
+        expect: |app, folder| {
+            let path = |name: &str| folder.join("live").join(name).to_string_lossy().into_owned();
+            // Asking also starts looking, in case nothing has been drawn.
+            app.overlay_of(&path("a marked file.txt")).is_some()
+                && app.overlay_of(&path("other.txt")).is_none()
+        },
+    },
+    Check {
         name: "saves the tabs",
         act: |app, folder| app.navigate(at(folder, r"files\sub")),
         expect: |app, _| {

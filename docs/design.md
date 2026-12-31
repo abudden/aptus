@@ -204,6 +204,20 @@ A new tab shows the same folder as the current one, on the grounds that the next
 
 The filter belongs to one side of a tab and only applies to the folder being viewed, so files never seem to be missing somewhere else later.  While it is in use its box is outlined, and the status bar mentions it.
 
+### Pictures over icons
+
+**Chosen:** a process of its own loads the extensions that supply them, asks each about the files on screen, and tells Aptus which picture to draw.  Aptus draws it over the icon.
+
+**Alternatives:** Windows can do all of this in one call, but would load the extensions into Aptus itself, where one of them could crash or delay it.  Sharing the helper used for menus would mean that a slow extension could hold up a menu.
+
+**What follows:**
+
+- Files are drawn at once, and again when the answer arrives.
+- Only files on screen are asked about, up to 100 at a time.
+- If the process fails three times, Aptus carries on without the pictures.
+- If no program on the computer supplies any, the process ends at once.
+- Explorer uses only the first 15 or so extensions on a computer.  Aptus asks all of them, in order of their priority.
+
 ### Favourites and pinned folders
 
 - Both lists are the same in every tab, and are saved in `aptus-state.toml`, because they are changed from menus.  `aptus.toml` is only ever changed by the user.

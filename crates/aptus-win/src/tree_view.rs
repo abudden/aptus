@@ -519,6 +519,13 @@ impl App {
         }
         let icon_left = left + self.scale(SYMBOL_WIDTH);
         self.draw_icon(dc, self.tree_icon(&row), icon_left, middle);
+        let is_drive = row.location.parent() == Some(Location::ThisPc);
+        if let Some(path) = row.location.as_path().filter(|_| !is_drive) {
+            let size = TypeCache::icon_size();
+            let (left, top) = (icon_left, middle - (size / 2));
+            let icon = RECT { left, top, right: left + size, bottom: top + size };
+            self.draw_overlay(dc, path, icon, false);
+        }
         let place = RECT { left: area.left + self.name_start(&row), ..area };
         let format = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
         let name = self.short_name(&row.location);
