@@ -12,6 +12,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Controls::SetWindowTheme;
 
+use crate::diagnose::{is_skipped, Part};
+
 /// The fonts are built in so that there is only one file to copy.
 static REGULAR: &[u8] = include_bytes!("../fonts/AtkinsonHyperlegible-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/AtkinsonHyperlegible-Bold.ttf");
@@ -101,6 +103,9 @@ pub struct Fonts {
 
 /// Makes the built-in fonts available to this process only.
 pub fn register_fonts() {
+    if is_skipped(Part::Font) {
+        return;
+    }
     for data in [REGULAR, BOLD] {
         let added = 0u32;
         // SAFETY: the data is static and its length is correct.
@@ -184,7 +189,7 @@ fn dark_mode_functions() -> DarkModeFunctions {
         // Wine numbers its functions differently, so avoid calling them there.
         let is_wine = LoadLibraryW(w!("ntdll.dll"))
             .is_ok_and(|library| GetProcAddress(library, s!("wine_get_version")).is_some());
-        if is_wine {
+        if is_wine || is_skipped(Part::DarkFunctions) {
             DarkModeFunctions { allow_for_window: None, set_app_mode: None, flush_menus: None }
         } else {
             DarkModeFunctions {
@@ -200,6 +205,9 @@ fn dark_mode_functions() -> DarkModeFunctions {
 
 /// Applies the appearance to the title bar and menus.
 pub fn apply_to_frame(window: HWND, is_dark: bool) {
+    if is_skipped(Part::Themes) {
+        return;
+    }
     let functions = dark_mode_functions();
     let flag = BOOL::from(is_dark);
     // SAFETY: the attribute is a BOOL, as documented, and the functions were
@@ -223,6 +231,9 @@ pub fn apply_to_frame(window: HWND, is_dark: bool) {
 
 /// Applies the appearance to a control, including its scroll bars.
 pub fn apply_to_control(control: HWND, is_dark: bool) {
+    if is_skipped(Part::Themes) {
+        return;
+    }
     let functions = dark_mode_functions();
     // SAFETY: the theme names are static strings.
     unsafe {

@@ -21,6 +21,8 @@ group.folders = Folders ({count})
 group.plain = Files without an extension ({count})
 group.extension = {extension} files ({count})
 
+diagnosis.finished = Diagnosis finished.  Please send back {path}
+
 status.items = {count} items
 status.loading = Opening {path}
 status.unavailable = Cannot open {path}: {reason}

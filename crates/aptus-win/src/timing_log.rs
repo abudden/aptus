@@ -9,6 +9,17 @@ use std::path::PathBuf;
 
 const FILE_NAME: &str = "aptus-timings.txt";
 
+/// Chooses the folder of the executable, or the temporary folder if Windows
+/// does not allow writing there.
+fn writable_path() -> PathBuf {
+    let preferred = crate::win::beside_executable(FILE_NAME);
+    if File::options().create(true).append(true).open(&preferred).is_ok() {
+        preferred
+    } else {
+        std::env::temp_dir().join(FILE_NAME)
+    }
+}
+
 /// Appends lines to `aptus-timings.txt`.
 pub struct TimingLog {
     path: PathBuf,
@@ -18,7 +29,7 @@ pub struct TimingLog {
 
 impl TimingLog {
     pub fn new() -> TimingLog {
-        TimingLog { path: crate::win::beside_executable(FILE_NAME), file: RefCell::new(None) }
+        TimingLog { path: writable_path(), file: RefCell::new(None) }
     }
 
     pub fn path(&self) -> &PathBuf {

@@ -12,6 +12,8 @@ use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SendMessageW, WM_APP};
 
+use crate::diagnose::{is_skipped, Part};
+
 /// Converts text to the zero-terminated UTF-16 that Windows expects.
 pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -70,6 +72,10 @@ pub fn draw_text(
     mut area: RECT,
     format: DRAW_TEXT_FORMAT,
 ) {
+    // An empty `Vec` has no memory behind it, so do not pass one to Windows.
+    if text.is_empty() || is_skipped(Part::Text) {
+        return;
+    }
     let mut buffer: Vec<u16> = text.encode_utf16().collect();
     // SAFETY: the device context and font are valid for the whole call.
     unsafe {

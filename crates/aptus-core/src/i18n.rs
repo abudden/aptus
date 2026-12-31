@@ -47,6 +47,7 @@ define_text! {
     GroupFolders => "group.folders",
     GroupPlain => "group.plain",
     GroupExtension => "group.extension",
+    DiagnosisFinished => "diagnosis.finished",
     StatusItems => "status.items",
     StatusLoading => "status.loading",
     StatusUnavailable => "status.unavailable",

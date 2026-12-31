@@ -12,6 +12,8 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod diagnose;
+#[cfg(windows)]
 mod files;
 #[cfg(windows)]
 mod helper_client;
@@ -34,6 +36,10 @@ const HELPER_OPTION: &str = "--shell-helper";
 #[cfg(windows)]
 const MEASURE_OPTION: &str = "--measure";
 
+/// Finds out which part of the program fails on this PC.
+#[cfg(windows)]
+const DIAGNOSE_OPTION: &str = "--diagnose";
+
 #[cfg(windows)]
 fn main() {
     let first_argument = std::env::args_os().nth(1);
@@ -41,6 +47,14 @@ fn main() {
 
     if is_option(HELPER_OPTION) {
         helper_process::run();
+        return;
+    }
+    diagnose::record_crashes();
+    if is_option(DIAGNOSE_OPTION) {
+        diagnose::run();
+    } else if is_option(diagnose::PROBE_OPTION) {
+        diagnose::start_probe(&std::env::args().nth(2).unwrap_or_default());
+        app::run(None, false);
     } else if is_option(MEASURE_OPTION) {
         app::run(None, true);
     } else {

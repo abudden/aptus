@@ -31,6 +31,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_RETU
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::diagnose::{self, is_skipped, step, Part};
 use crate::files::{self, TypeCache};
 use crate::helper_client::{Helper, HelperMessage};
 use crate::theme::{self, Fonts, Theme};
@@ -142,6 +143,7 @@ pub fn run(folder: Option<PathBuf>, measure_and_exit: bool) {
     unsafe {
         // Looking up icons requires COM.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        step("registering fonts");
         theme::register_fonts();
         // There is one per process and it is needed until exit, so leaking it
         // is simpler and safer than freeing it.
@@ -252,6 +254,7 @@ impl App {
             None,
         )?;
         self.window.set(window);
+        step("window created; creating controls");
 
         let child = |class: PCWSTR, text: PCWSTR, style: u32, id: usize| {
             CreateWindowExW(
@@ -294,13 +297,19 @@ impl App {
             send(list, LVM_INSERTCOLUMNW, index, &column as *const _ as isize);
         }
 
+        step("controls created; applying theme");
         self.apply_theme();
+        step("theme applied; setting fonts and sizes");
         self.set_dpi(GetDpiForWindow(window));
         let size = (self.scale(1060), self.scale(640));
         let _ = SetWindowPos(window, None, 0, 0, size.0, size.1, SWP_NOMOVE | SWP_NOZORDER);
+        step("arranged; showing the window");
         let _ = ShowWindow(window, SW_SHOW);
+        step("shown; moving the focus");
         let _ = SetFocus(Some(list));
+        step("focused; painting");
         let _ = UpdateWindow(window);
+        step("painted");
         Ok(())
     }
 
@@ -594,6 +603,13 @@ impl App {
         if self.started_up.replace(true) {
             return;
         }
+        if diagnose::is_probe() {
+            step("first folder shown");
+            // Getting this far is success, so there is nothing more to test.
+            // SAFETY: the window is ours and this is the thread that made it.
+            let _ = unsafe { DestroyWindow(self.window.get()) };
+            return;
+        }
         self.log.write(&format!(
             "Start to first complete paint: {}",
             timing::milliseconds(win::time_since_process_start())
@@ -816,6 +832,7 @@ impl App {
 
         // The bar behind the path box and buttons.
         let bar = RECT { bottom: self.scale(BAR_HEIGHT), ..area };
+        step("main window: filling");
         FillRect(dc, &bar, theme.panel);
 
         let mut status = RECT { top: area.bottom - self.scale(STATUS_HEIGHT), ..area };
@@ -823,16 +840,20 @@ impl App {
         status.left += self.scale(8);
         status.right -= self.scale(8);
         let format = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
+        step("main window: drawing the helper status");
         let helper = self.translations.get(self.helper_status.get());
         draw_text(dc, helper, fonts.regular, theme.colours.faint_text, status, format | DT_RIGHT);
         // Leave room for the helper's status on the right.
         status.right -= self.scale(260);
+        step("main window: drawing the main status");
         let text = self.status.borrow().clone();
         draw_text(dc, &text, fonts.regular, theme.colours.text, status, format | DT_END_ELLIPSIS);
         let _ = EndPaint(self.window.get(), &paint);
+        step("main window: painted");
     }
 
     unsafe fn draw_item(&self, item: &DRAWITEMSTRUCT) {
+        step("drawing a button");
         let (theme, fonts) = (self.theme(), self.fonts());
         let mut area = item.rcItem;
         let is_selected = (item.itemState.0 & ODS_SELECTED.0) != 0;
@@ -890,6 +911,9 @@ impl App {
 
     /// Draws group headings; Windows draws ordinary rows.
     unsafe fn custom_draw_list(&self, draw: &NMLVCUSTOMDRAW) -> u32 {
+        if is_skipped(Part::ListDrawing) {
+            return CDRF_DODEFAULT;
+        }
         if draw.nmcd.dwDrawStage == CDDS_PREPAINT {
             return CDRF_NOTIFYITEMDRAW;
         }
@@ -919,6 +943,10 @@ impl App {
 
     /// Draws the column headers, which have no reliable dark appearance.
     unsafe fn custom_draw_header(&self, draw: &NMCUSTOMDRAW) -> u32 {
+        if is_skipped(Part::ListDrawing) {
+            return CDRF_DODEFAULT;
+        }
+        step("drawing a column header");
         let theme = self.theme();
         if draw.dwDrawStage == CDDS_PREPAINT {
             return CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT;

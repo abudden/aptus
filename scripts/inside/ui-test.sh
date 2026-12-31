@@ -9,8 +9,8 @@ work="$(mktemp -d)"
 
 finish() {
     # Wine's background processes write to the folder until they stop.
-    WINEPREFIX="${work}/wine" wineserver --kill 2>/dev/null || true
-    WINEPREFIX="${work}/wine" wineserver --wait 2>/dev/null || true
+    env -i PATH="${PATH}" WINEPREFIX="${work}/wine" wineserver --kill 2>/dev/null || true
+    env -i PATH="${PATH}" WINEPREFIX="${work}/wine" wineserver --wait 2>/dev/null || true
     rm -rf "${work}"
 }
 trap finish EXIT

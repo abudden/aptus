@@ -18,6 +18,18 @@ Timings are added to `aptus-timings.txt`, next to the program.
 
 Please send back `aptus-timings.txt` and anything that looked or felt wrong.
 
+## If it fails to start
+
+**Known problem:** on the owner's PC (Windows 11), the first version stopped responding as its window appeared, and closed after 5 to 10 seconds.  The cause is not yet known, and it does not happen under Wine.
+
+To investigate, run this from a command prompt in the program's folder:
+
+```
+aptus.exe --diagnose
+```
+
+It opens the window briefly six times, first normally and then with one part of the program switched off each time.  It takes up to about 90 seconds, and says when it has finished.  `aptus-timings.txt` then shows which copies failed, the last step each one reached, and the location of any crash.  If Windows does not allow writing next to the program, the log is in the temporary folder (`%TEMP%`) instead.
+
 ## Results so far
 
 These are from Wine in a Linux container, so they show only that nothing is unexpectedly slow.  **They are not a substitute for measurements on Windows**, where virus scanning, real shell extensions and a colder start will all add time.
