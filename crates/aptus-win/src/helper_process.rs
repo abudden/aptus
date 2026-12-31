@@ -8,7 +8,7 @@ use aptus_core::helper_protocol::{Event, Request};
 use std::cell::RefCell;
 use std::io::{BufRead, Write};
 use std::time::Instant;
-use windows::core::{w, Interface, Result, HSTRING, PCSTR, PCWSTR};
+use windows::core::{w, Error, Interface, Result, HSTRING, PCSTR, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Diagnostics::Debug::{
@@ -213,11 +213,17 @@ unsafe fn handle_request(window: HWND, request: Request) {
     }
 }
 
+/// Adds what was being done to an error, for the log.
+fn during(step: &str, error: Error) -> Error {
+    Error::new(error.code(), format!("{} (while {step})", error.message()))
+}
+
 /// Shows the old-style menu for one file or folder and runs the choice.
 unsafe fn show_menu(window: HWND, position: POINT, path: &str) -> Result<()> {
     let started = Instant::now();
     let mut item: *mut ITEMIDLIST = std::ptr::null_mut();
-    SHParseDisplayName(&HSTRING::from(path), None, &mut item, 0, None)?;
+    SHParseDisplayName(&HSTRING::from(path), None, &mut item, 0, None)
+        .map_err(|error| during("finding the item", error))?;
     let result = show_menu_for_item(window, position, item, started);
     CoTaskMemFree(Some(item as *const _));
     result
@@ -231,8 +237,11 @@ unsafe fn show_menu_for_item(
 ) -> Result<()> {
     // `child` points into `item`, so it must not be freed separately.
     let mut child: *mut ITEMIDLIST = std::ptr::null_mut();
-    let parent: IShellFolder = SHBindToParent(item, Some(&mut child))?;
-    let context: IContextMenu = parent.GetUIObjectOf(window, &[child as *const _], None)?;
+    let parent: IShellFolder = SHBindToParent(item, Some(&mut child))
+        .map_err(|error| during("finding its folder", error))?;
+    let context: IContextMenu = parent
+        .GetUIObjectOf(window, &[child as *const _], None)
+        .map_err(|error| during("getting its menu", error))?;
 
     let menu = CreatePopupMenu()?;
     // Extended verbs are those normally shown only when holding Shift.
@@ -241,7 +250,7 @@ unsafe fn show_menu_for_item(
         .ok();
     if let Err(error) = filled {
         let _ = DestroyMenu(menu);
-        return Err(error);
+        return Err(during("filling the menu", error));
     }
 
     OPEN_MENU.set(Some(OpenMenu { menu: context.clone(), started, reported: false }));
@@ -270,7 +279,9 @@ unsafe fn show_menu_for_item(
             ptInvoke: position,
             ..Default::default()
         };
-        context.InvokeCommand(&command as *const _ as *const CMINVOKECOMMANDINFO)
+        context
+            .InvokeCommand(&command as *const _ as *const CMINVOKECOMMANDINFO)
+            .map_err(|error| during("running the command", error))
     } else {
         Ok(())
     };

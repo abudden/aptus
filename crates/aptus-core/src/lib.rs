@@ -8,3 +8,4 @@ pub mod format;
 pub mod helper_protocol;
 pub mod i18n;
 pub mod timing;
+pub mod windows_path;

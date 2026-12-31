@@ -20,7 +20,7 @@ Please send back `aptus-timings.txt` and anything that looked or felt wrong.
 
 ## If it fails to start
 
-**Probably fixed:** on the owner's PC (Windows 11), the first version stopped responding as its window appeared, and closed after 5 to 10 seconds.  It failed before writing its first log line, which follows the first paint.  At that moment the status text was empty, and the program passed Windows an empty string with no memory behind it, which Wine tolerates.  The next version skips empty text, and all six diagnostic copies then worked on the same PC.  That fits, but the old fault was not captured directly, and the diagnostic copies do not start the helper, so a normal start still needs confirming.
+The first version stopped responding on the owner's PC (Windows 11) as its window appeared.  The most likely cause was passing Windows an empty string with no memory behind it, which Wine tolerates.  The next version skips empty text and starts normally on the same PC, although the original fault was never captured directly.
 
 To investigate a failure, run this from a command prompt in the program's folder:
 
@@ -47,20 +47,27 @@ These are from a Linux container, so they show only that nothing is unexpectedly
 
 ### On the owner's PC
 
-These come from the first copy in a diagnostic run on Windows 11, which also spends a little time writing its log.  The program had been run recently.
+These come from normal use on Windows 11.  The program had been run recently, and the files being measured had only just been created, so Windows had them in memory.
 
 | Measurement | Windows | Target |
 | --- | --- | --- |
-| Start to window visible | 106 ms | None |
-| Start to first complete paint, showing 54 items | 158 ms | 150 ms if recently run |
-| Open a folder of 54 items during start-up | 51 ms | 50 ms for 1,000 files |
+| Start to first complete paint, showing 54 items | 121 ms | 150 ms if recently run |
+| Read and sort 1,000 files (not including drawing) | 0.6 ms | 50 ms to open |
+| Read and sort 10,000 files (not including drawing) | 5 ms | 200 ms to open |
+| Open real folders of 1 to 81 items | 21 to 62 ms, with one of 778 ms | None |
+| Show 100,000 rows, once sorted | 13 to 18 ms | None |
+| Change grouping of 100,000 items | 27 ms | None |
+| Our own right-click menu | 8 to 14 ms | 50 ms |
+| Recover from a helper crash | 38 to 46 ms | None |
 
-Across the six copies, the first complete paint took between 125 ms and 332 ms.  The slowest was the last copy, for reasons not yet known.  Start-up after a restart, large folders and menus have not been measured yet.
+Still to be measured: starting after a restart, the old Windows menu, and an unavailable network drive.
 
 ## What has been learnt
 
 - **Native controls look workable.**  The list copes with 100,000 rows, and group headings work as ordinary rows that the arrow keys skip.
 - **Wine is not a sufficient test.**  It accepted something that very probably crashed the first version on Windows.
+- **Paths must be put in standard form when entered.**  `H:/folder` and `H:` opened correctly, but the old Windows menu refused them with "The parameter is incorrect".
+- **Problems in the helper must be shown.**  That failure was at first only written to the log, so choosing "Show more options" appeared to do nothing.
 - **A crashed helper must end itself.**  At first, the system's crash handling kept the failed process alive, and Aptus noticed only at its 10 second limit.  The helper now exits as soon as a fault occurs.
 - **Column headers are drawn by Aptus** in both appearances, instead of relying on undocumented Windows themes.
 - **Not yet known:** real speed, how real extensions behave in the helper, and whether scroll bars turn dark.  These need the Windows checks above.

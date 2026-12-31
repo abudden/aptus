@@ -34,4 +34,5 @@ helper.starting = Helper starting
 helper.ready = Helper ready
 helper.busy = Helper busy
 helper.restarted = Helper failed and was restarted
+helper.problem = Windows could not do that: {reason}
 helper.stopped = Helper stopped after repeated failures

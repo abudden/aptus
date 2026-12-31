@@ -58,6 +58,7 @@ define_text! {
     HelperReady => "helper.ready",
     HelperBusy => "helper.busy",
     HelperRestarted => "helper.restarted",
+    HelperProblem => "helper.problem",
     HelperStopped => "helper.stopped",
 }
 

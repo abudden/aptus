@@ -43,6 +43,8 @@ Aptus and its helper exchange single lines of text through the helper's standard
 - Opening a file on a phone first copies it to a temporary folder.  Edits to that copy are not sent back, and Aptus must say so.
 - Commands that need a real path (terminals, Vim, 7-Zip, Beyond Compare, Copy as path) are omitted on phones.
 
+- File system paths are converted to the standard Windows form (`H:\folder`) as soon as they are typed or given on the command line, because some Windows functions refuse other spellings.  This refines the address bar behaviour in section 6: `/` is accepted, but the path is shown with `\` once the folder opens.
+
 ## 4. Directory tree state
 
 **Chosen:** each tab has its own set of expanded folders, saved between sessions.  In a split tab, each side has its own set.

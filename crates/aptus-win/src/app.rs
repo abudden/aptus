@@ -10,7 +10,7 @@ use aptus_core::file_list::{
 };
 use aptus_core::helper_protocol::{Event, Request};
 use aptus_core::i18n::{Text, Translations};
-use aptus_core::{format, timing};
+use aptus_core::{format, timing, windows_path};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -159,6 +159,7 @@ pub fn run(folder: Option<PathBuf>, measure_and_exit: bool) {
         ));
 
         let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+        let folder = folder.and_then(|folder| standard_path(&folder.to_string_lossy()));
         app.open_folder(folder.or(home).unwrap_or_else(|| PathBuf::from(r"C:\")));
 
         let mut message = MSG::default();
@@ -399,10 +400,8 @@ impl App {
         let copied =
             send(self.path_box.get(), WM_GETTEXT, buffer.len(), buffer.as_mut_ptr() as isize);
         let text = String::from_utf16_lossy(&buffer[..(copied as usize)]);
-        // Paths copied from Explorer are wrapped in quotation marks.
-        let path = text.trim().trim_matches('"');
-        if !path.is_empty() {
-            self.open_folder(PathBuf::from(path));
+        if let Some(path) = standard_path(&text) {
+            self.open_folder(path);
         }
     }
 
@@ -699,7 +698,11 @@ impl App {
                 self.set_helper_status(Text::HelperReady);
             }
             Some(Event::Failed(reason)) => {
+                self.stop_waiting_for_helper();
                 self.log.write(&format!("Helper reported a problem: {reason}"));
+                // Never fail silently: the user is waiting for something.
+                let values = [("reason", reason.as_str())];
+                self.set_status(self.translations.format(Text::HelperProblem, &values));
             }
             None => self.replace_helper("exited unexpectedly"),
         }
@@ -1069,6 +1072,13 @@ impl App {
             send(self.list.get(), LVM_ENSUREVISIBLE, target, 0);
         }
     }
+}
+
+/// Converts typed text to a complete path in the standard Windows form.
+fn standard_path(typed: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(windows_path::normalise(typed)?);
+    // This resolves `..` and relative paths without touching the disk.
+    Some(std::path::absolute(&path).unwrap_or(path))
 }
 
 /// Copies text into a fixed-size buffer supplied by Windows.
