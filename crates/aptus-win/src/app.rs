@@ -301,14 +301,7 @@ impl App {
     }
 
     pub fn text_width(&self, text: &str) -> i32 {
-        self.width_in(text, self.fonts().regular)
-    }
-
-    pub fn bold_text_width(&self, text: &str) -> i32 {
-        self.width_in(text, self.fonts().bold)
-    }
-
-    fn width_in(&self, text: &str, font: HFONT) -> i32 {
+        let font = self.fonts().regular;
         let text: Vec<u16> = text.encode_utf16().collect();
         if text.is_empty() {
             return 0;

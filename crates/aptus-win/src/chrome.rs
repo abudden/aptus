@@ -206,9 +206,7 @@ impl App {
     fn tab_widths(&self) -> Vec<i32> {
         let session = self.session.borrow();
         let width_of = |tab: &Tab| {
-            // The active tab is bold.  Allow for that in every tab, so that
-            // choosing one does not move the others.
-            let text = self.bold_text_width(&self.tab_title(tab));
+            let text = self.text_width(&self.tab_title(tab));
             let pin = if tab.locked { TAB_PIN } else { 0 };
             let others = self.scale(TAB_MARGIN + pin + TAB_ICON + TAB_MARGIN + TAB_GAP);
             (text + others).max(self.scale(TAB_NARROWEST))
@@ -460,9 +458,10 @@ impl App {
             let has_close = (!tab.locked) && is_hovered && (!is_drop) && (tabs.len() > 1);
             let close_width = self.scale(18);
             let place = RECT { left, ..shape };
-            let font = if is_active { fonts.bold } else { fonts.regular };
+            // The line and the background show which tab is active.  Bold text
+            // would look blurred at this size, and make every tab wider.
             let title = self.tab_title(tab);
-            draw_text(dc, &title, font, colours.text, place, LINE | DT_END_ELLIPSIS);
+            draw_text(dc, &title, fonts.regular, colours.text, place, LINE | DT_END_ELLIPSIS);
             if has_close {
                 let close = RECT { left: shape.right - close_width, ..shape };
                 let below_accent = RECT { top: shape.top + self.scale(2), ..close };
