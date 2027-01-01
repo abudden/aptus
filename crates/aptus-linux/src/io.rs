@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use crate::address::{self, Found};
 use crate::app::{send, Event};
-use crate::files::{path_of, text_of, user_folder};
+use crate::files::{path_of, text_of, timing, user_folder};
+use crate::programs;
 
 /// Something to be done in the background.
 pub enum Job {
@@ -37,6 +38,12 @@ pub enum Job {
     Save {
         path: PathBuf,
         text: String,
+    },
+    /// Read the settings and find the installed programs, unless nothing has
+    /// changed.
+    FindPrograms {
+        path: PathBuf,
+        known: Option<programs::Times>,
     },
 }
 
@@ -66,6 +73,7 @@ pub enum Reply {
         entries: Vec<Entry>,
     },
     Saved(io::Result<()>),
+    Programs(Box<programs::News>),
 }
 
 /// Something shown in Computer.
@@ -140,6 +148,7 @@ impl Io {
             }
             Job::Complete { folder, .. } => format!("address {}", self.root_of(folder)),
             Job::Save { .. } => "save".to_string(),
+            Job::FindPrograms { .. } => "programs".to_string(),
         };
         let mounts = self.mounts.clone();
         let sender = self.threads.entry(thread).or_insert_with(|| {
@@ -187,6 +196,12 @@ fn perform(job: Job, mounts: &[Mount]) -> Option<Reply> {
         Job::Complete { typed, folder } => {
             let entries = read_folder(&folder, mounts).unwrap_or_default();
             Some(Reply::Completing { typed, entries })
+        }
+        Job::FindPrograms { path, known } => {
+            let started = Instant::now();
+            let news = programs::read(&path, known.as_ref())?;
+            timing("Found the installed programs", started.elapsed());
+            Some(Reply::Programs(Box::new(news)))
         }
         Job::Save { path, text } => save(&path, &text, false).map(Reply::Saved),
     }

@@ -162,6 +162,19 @@ Overlays are requested from a separate process after a folder is displayed and d
 - The wastebasket follows [freedesktop.org's specification](https://specifications.freedesktop.org/trash-spec/latest/), so other programs can restore files from it too.
 - Closing the window during an operation only hides it, and Aptus ends when the operation does.
 
+### Other programs on Linux
+
+**Chosen:** Aptus reads the desktop entries and lists of preferred programs itself (`linux_apps.rs`), by the two standards that every desktop follows.  Files are opened normally with `xdg-open`, which asks the desktop.
+
+**Alternatives:** The libraries of GNOME or KDE would answer the same questions, but each brings in much of its desktop.
+
+**What follows:**
+
+- The same entries find web applications, such as Nodus Draw installed from a browser.
+- The entries are read on a background thread when Aptus starts, and again on returning to its window if any of the folders have changed.
+- Each terminal has its own way of being told what to run, so `linux_programs.rs` knows the common ones.  Others are given `-e`, which most understand.
+- `aptus.toml` has the same form on both systems, but a different example, with Linux's paths and without the items that Linux lacks.
+
 ### Speed targets
 
 These are starting points, to be revised after the prototype and measured on the owner's PC.
@@ -364,4 +377,4 @@ Each is one or more pull requests, linked to an issue.
 | **M4 Refinement** | Split view, locked and renamed tabs, Favourites, pinned folders, large icons, grouping, path completion, address bar commands, dark mode, then phone browsing, overlays and the filter box | All the requirements are met |
 | **M5 Linux** | Tabs, tree, details view, saved state, file operations with the wastebasket and Undo, and the main menu items for other programs, using Qt 6 | It can be used daily on Linux |
 
-M0 to M4 are complete.  M5 is being written in four parts: the shared core, browsing, changing files, and menus with other programs.  Browsing and changing files work.
+M0 to M4 are complete.  M5 is written, but has yet to be tried on a real desktop.

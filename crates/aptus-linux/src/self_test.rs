@@ -5,10 +5,12 @@
 //! everything passed.
 
 use aptus_core::command::Command;
+use aptus_core::linux_programs::PROGRAMS;
 use aptus_core::listings::Failure;
 use aptus_core::location::Location;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -55,6 +57,12 @@ fn selected(app: &App) -> Vec<String> {
 fn enter_address(text: &str) {
     ffi::type_address(text);
     app::handle(Event::AddressEntered(ffi::address_text()));
+}
+
+/// The program that was started last, and what it was given.
+fn launched(app: &App) -> Vec<String> {
+    let last = app.programs.recorded.as_ref().and_then(|recorded| recorded.last());
+    last.map(|last| last.arguments.clone()).unwrap_or_default()
 }
 
 /// Types a name in the box that is open for it.
@@ -364,6 +372,94 @@ const CHECKS: &[Check] = &[
         },
     },
     Check {
+        name: "finds the programs in the settings",
+        act: |_| {},
+        expect: |app, _| PROGRAMS.iter().all(|program| app.programs.is_available(*program)),
+    },
+    Check {
+        name: "offers the programs for a file",
+        act: |folder| {
+            go(folder, "files");
+            ffi::process_events(200);
+            select(&["one.txt"]);
+        },
+        expect: |app, _| {
+            let menu = app::menu_text(&app.menu_for_selection());
+            menu.contains("Open with Test Editor\n")
+                && menu.contains("\nEdit with Vim\n")
+                && menu.contains("\nCount lines\n")
+        },
+    },
+    Check {
+        name: "opens a file with one of them",
+        act: |_| app::with(|app| app.open_selection_with("aptus-test.desktop")),
+        expect: |app, folder| {
+            let file = text_of(&folder.join("files/one.txt"));
+            launched(app) == ["test-editor".to_string(), "--open".to_string(), file]
+        },
+    },
+    Check {
+        name: "edits with Vim",
+        act: |_| run(Command::EditWithVim),
+        expect: |app, folder| {
+            let places = ["tools/gvim", "files/one.txt"].map(|name| text_of(&folder.join(name)));
+            launched(app) == [places[0].clone(), "--".to_string(), places[1].clone()]
+        },
+    },
+    Check {
+        name: "compares two files",
+        act: |_| {
+            run(Command::SelectLeft);
+            select(&["sub"]);
+            run(Command::CompareToLeft);
+        },
+        expect: |app, folder| {
+            let names = ["tools/bcompare", "files/one.txt", "files/sub"];
+            launched(app) == names.map(|name| text_of(&folder.join(name)))
+        },
+    },
+    Check {
+        name: "opens a terminal in a folder",
+        act: |_| run(Command::TerminalHere),
+        expect: |app, folder| {
+            let last = app.programs.recorded.as_ref().and_then(|recorded| recorded.last());
+            let files = text_of(&folder.join("files"));
+            (launched(app) == [text_of(&folder.join("tools/xterm"))])
+                && last.is_some_and(|last| last.folder.as_ref() == Some(&files))
+        },
+    },
+    Check {
+        name: "runs a command of the user's own",
+        act: |_| {
+            select(&["one.txt"]);
+            app::with(|app| app.run_custom("count-lines"));
+        },
+        expect: |app, folder| {
+            launched(app) == ["count".to_string(), text_of(&folder.join("files/one.txt"))]
+        },
+    },
+    Check {
+        name: "runs a typed command in a terminal",
+        act: |_| enter_address("grep -r x"),
+        expect: |app, _| {
+            let arguments = launched(app);
+            (arguments.get(1).map(String::as_str) == Some("-e"))
+                && arguments.last().is_some_and(|last| last.starts_with("grep -r x\nexec "))
+        },
+    },
+    Check {
+        name: "runs a program in the folder by its name",
+        act: |folder| {
+            go(folder, "tools");
+            ffi::process_events(200);
+            enter_address("thg --all");
+        },
+        expect: |app, folder| {
+            let program = text_of(&folder.join("tools/thg"));
+            launched(app).last().is_some_and(|last| last.starts_with(&format!("{program} --all")))
+        },
+    },
+    Check {
         name: "opens a new tab beside this one",
         act: |folder| {
             go(folder, "files");
@@ -490,7 +586,40 @@ fn prepare(folder: &Path) -> std::io::Result<()> {
     for number in 0..MANY {
         fs::File::create(folder.join(format!("many/file {number}.txt")))?;
     }
-    Ok(())
+    prepare_programs(folder)
+}
+
+/// Creates settings, and programs that are never really started.
+fn prepare_programs(folder: &Path) -> std::io::Result<()> {
+    const ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Test Editor\n\
+        Exec=test-editor --open %f\nMimeType=text/plain;\n";
+    const CHOICES: &str = "[Default Applications]\ntext/plain=aptus-test.desktop\n\
+        [Added Associations]\ntext/plain=aptus-test.desktop;\n";
+    for name in ["tools", "data/applications", "config"] {
+        fs::create_dir_all(folder.join(name))?;
+    }
+    fs::write(folder.join("data/applications/aptus-test.desktop"), ENTRY)?;
+    fs::write(folder.join("config/mimeapps.list"), CHOICES)?;
+    let programs = [
+        ("vim", "gvim"),
+        ("nodus-draw", "nodus"),
+        ("beyond-compare", "bcompare"),
+        ("terminal", "xterm"),
+        ("hg-workbench", "thg"),
+    ];
+    let mut settings = String::from("[programs]\n");
+    for (id, name) in programs {
+        let path = folder.join("tools").join(name);
+        fs::write(&path, "#!/bin/sh\n")?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+        settings.push_str(&format!("{id} = '{}'\n", path.display()));
+    }
+    settings.push_str(
+        "[menus]\nfile = [\"open\", \"open-with\", \"edit-with-vim\", \"count-lines\"]\n\
+         [commands.count-lines]\nname = \"Count lines\"\nprogram = \"count\"\n\
+         arguments = [\"{path}\"]\n",
+    );
+    fs::write(folder.join("aptus.toml"), settings)
 }
 
 /// Creates a folder that nothing else uses.
@@ -526,10 +655,15 @@ pub fn run_all() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // Keep what is deleted out of the user's own wastebasket.
+    // Keep what is deleted out of the user's own wastebasket, and the user's
+    // own choices of programs out of the checks.
     // SAFETY: no other threads have been started yet.
-    unsafe { std::env::set_var("XDG_DATA_HOME", folder.join("data")) };
+    unsafe {
+        std::env::set_var("XDG_DATA_HOME", folder.join("data"));
+        std::env::set_var("XDG_CONFIG_HOME", folder.join("config"));
+    }
     app::create(app::Options { folders: Vec::new(), own_folder: folder.clone() });
+    app::with(|app| app.programs.recorded = Some(Vec::new()));
     ffi::show_window();
     // Later checks depend on earlier ones, so stop at the first failure.
     let has_passed = CHECKS.iter().all(|check| perform(check, &folder));

@@ -12,6 +12,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QListWidget>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
@@ -157,7 +158,8 @@ void fill(QMenu *menu, rust::Slice<const MenuLook> items, bool is_bar) {
                 action->setChecked(item.is_ticked);
             }
             if (!item.icon.empty()) {
-                action->setIcon(icon(to_qt(item.icon)));
+                const QString name = to_qt(item.icon);
+                action->setIcon(item.is_program ? program_icon(name) : icon(name));
                 action->setIconVisibleInMenu(true);
             }
             const int number = item.number;
@@ -592,6 +594,42 @@ void ask(std::int32_t number, rust::Str title, rust::Str text,
         on_answer(number, button->property("number").toInt(), is_for_all);
     });
     box->open();
+}
+
+void choose_program(rust::Str title, rust::Slice<const rust::String> names,
+                    rust::Slice<const rust::String> icons, rust::Str always) {
+    auto *dialog = new QDialog(window);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(to_qt(title));
+    auto *layout = new QVBoxLayout(dialog);
+    // Typing the start of a name goes to it.
+    auto *programs = new QListWidget(dialog);
+    for (std::size_t index = 0; index < names.size(); ++index) {
+        QIcon picture = program_icon(to_qt(icons[index]));
+        if (picture.isNull()) {
+            picture = program_icon("application-x-executable");
+        }
+        new QListWidgetItem(picture, to_qt(names[index]), programs);
+    }
+    programs->setCurrentRow(0);
+    layout->addWidget(programs);
+    auto *is_always = new QCheckBox(to_qt(always), dialog);
+    layout->addWidget(is_always);
+    auto *buttons = new QDialogButtonBox(dialog);
+    buttons->addButton(words("button.open"), QDialogButtonBox::AcceptRole);
+    buttons->addButton(words("button.cancel"), QDialogButtonBox::RejectRole);
+    layout->addWidget(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    QObject::connect(programs, &QListWidget::itemDoubleClicked, dialog, &QDialog::accept);
+    QObject::connect(dialog, &QDialog::accepted, window, [programs, is_always] {
+        if (programs->currentRow() >= 0) {
+            on_program(programs->currentRow(), is_always->isChecked());
+        }
+    });
+    dialog->resize(420, 480);
+    dialog->open();
+    programs->setFocus();
 }
 
 namespace {

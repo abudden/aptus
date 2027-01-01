@@ -103,6 +103,10 @@ QIcon icon(const QString &name) {
     return result;
 }
 
+QIcon program_icon(const QString &name) {
+    return name.startsWith('/') ? QIcon(name) : QIcon::fromTheme(name);
+}
+
 void apply_theme(bool is_dark, bool is_condensed) {
     is_dark_now = is_dark;
     const Colours &c = colours();

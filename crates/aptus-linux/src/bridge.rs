@@ -54,6 +54,8 @@ pub mod ffi {
         text: String,
         shortcut: String,
         icon: String,
+        /// Whether the icon is that of a program, which may be missing.
+        is_program: bool,
         /// What to report when it is chosen.
         number: i32,
         is_enabled: bool,
@@ -177,6 +179,8 @@ pub mod ffi {
         fn on_name(text: &str, has_left: bool);
         fn on_answer(number: i32, button: i32, is_for_all: bool);
         fn on_cancel(number: i32);
+        /// A program was chosen from the list, by its position.
+        fn on_program(index: i32, is_always: bool);
         fn on_clipboard();
     }
 
@@ -244,6 +248,9 @@ pub mod ffi {
         /// button is also for closing the window.  `for_all` is the name of a
         /// box to tick, if there is to be one.
         fn ask(number: i32, title: &str, text: &str, buttons: &[String], for_all: &str);
+        /// Lets the user choose one of these programs.  The result arrives in
+        /// `on_program`.  `always` is the name of a box to tick.
+        fn choose_program(title: &str, names: &[String], icons: &[String], always: &str);
         fn show_progress(number: i32, title: &str, name: &str, permille: i32);
         fn hide_progress(number: i32);
 
@@ -264,6 +271,9 @@ pub mod ffi {
         fn local_time() -> String;
         /// A time in seconds since 1970, in the form for the list.
         fn time_text(seconds: i64) -> String;
+        /// The types that a file belongs to, starting with the most exact, or
+        /// nothing if its name does not say.
+        fn mime_types(path: &str, looks_inside: bool) -> Vec<String>;
         /// What the desktop calls a type of file.
         fn type_name(name: &str) -> String;
 
@@ -477,6 +487,10 @@ fn on_name(text: &str, has_left: bool) {
 fn on_answer(number: i32, button: i32, is_for_all: bool) {
     let button = button as usize;
     app::handle(Event::Answered { number, button, is_for_all });
+}
+
+fn on_program(index: i32, is_always: bool) {
+    app::handle(Event::ProgramChosen { index: index as usize, is_always });
 }
 
 fn on_cancel(number: i32) {

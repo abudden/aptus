@@ -57,6 +57,8 @@ void show_report(std::int32_t number, rust::Str title, rust::Str text);
 bool update_report(std::int32_t number, rust::Str text);
 void ask(std::int32_t number, rust::Str title, rust::Str text,
          rust::Slice<const rust::String> buttons, rust::Str for_all);
+void choose_program(rust::Str title, rust::Slice<const rust::String> names,
+                    rust::Slice<const rust::String> icons, rust::Str always);
 void show_progress(std::int32_t number, rust::Str title, rust::Str name, std::int32_t permille);
 void hide_progress(std::int32_t number);
 
@@ -68,6 +70,7 @@ rust::String clipboard_files();
 
 rust::String local_time();
 rust::String time_text(std::int64_t seconds);
+rust::Vec<rust::String> mime_types(rust::Str path, bool looks_inside);
 rust::String type_name(rust::Str name);
 
 void process_events(std::int32_t milliseconds);

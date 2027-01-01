@@ -450,7 +450,7 @@ impl App {
         };
         self.launch_after(launch, move || {
             // Older versions of Notepad need Windows' line endings.
-            let text = Settings::example().replace('\n', "\r\n");
+            let text = Settings::example(System::Windows).replace('\n', "\r\n");
             match std::fs::File::create_new(&file) {
                 Ok(mut created) => created.write_all(text.as_bytes()),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),

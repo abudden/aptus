@@ -3,6 +3,7 @@
 use crate::menu::{self, MenuKind};
 use crate::pattern;
 use crate::programs::Program;
+use crate::system::System;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -208,14 +209,25 @@ impl Settings {
     }
 
     /// The file given to a user who has none: every setting, commented out.
-    pub fn example() -> String {
+    pub fn example(system: System) -> String {
         // The text of the file is documentation, so unlike the rest of the
         // user interface it is a file of its own, for each language.
-        let mut text = include_str!("../locales/en-GB.aptus.toml").to_string();
+        let mut text = match system {
+            System::Windows => include_str!("../locales/en-GB.aptus.toml"),
+            System::Linux => include_str!("../locales/en-GB.aptus.linux.toml"),
+        }
+        .to_string();
         for kind in MenuKind::ALL {
             let mut list = String::from("[\n");
             for line in kind.usual_items().split(|item| *item == "-") {
-                let items: Vec<String> = line.iter().map(|item| format!("\"{item}\"")).collect();
+                let items: Vec<String> = line
+                    .iter()
+                    .filter(|item| menu::exists_on(item, system))
+                    .map(|item| format!("\"{item}\""))
+                    .collect();
+                if items.is_empty() {
+                    continue;
+                }
                 list.push_str(&format!("#     {}, \"-\",\n", items.join(", ")));
             }
             let list = format!("{}\n# ]", list.trim_end_matches(", \"-\",\n"));
@@ -439,16 +451,21 @@ mod tests {
 
     #[test]
     fn the_example_changes_nothing_until_edited() {
-        let example = Settings::example();
-        assert_eq!(Settings::from_text(&example), (Settings::default(), vec![]));
-        // With its settings uncommented, it still describes the usual menus.
-        let lines = example.lines().map(|line| line.strip_prefix("# ").unwrap_or(line));
-        let text = lines.collect::<Vec<_>>().join("\n");
-        let (settings, problems) = Settings::from_text(&text);
-        assert_eq!(problems, [], "{text}");
-        for kind in MenuKind::ALL {
-            assert_eq!(settings.menu_items(*kind), kind.usual_items());
+        for system in [System::Windows, System::Linux] {
+            let example = Settings::example(system);
+            assert_eq!(Settings::from_text(&example), (Settings::default(), vec![]));
+            // With its settings uncommented, it still describes the usual
+            // menus.
+            let lines = example.lines().map(|line| line.strip_prefix("# ").unwrap_or(line));
+            let text = lines.collect::<Vec<_>>().join("\n");
+            let (settings, problems) = Settings::from_text(&text);
+            assert_eq!(problems, [], "{text}");
+            for kind in MenuKind::ALL {
+                let usual = kind.usual_items().iter().copied();
+                let usual: Vec<&str> = usual.filter(|item| menu::exists_on(item, system)).collect();
+                assert_eq!(settings.menu_items(*kind), usual);
+            }
+            assert!(!settings.commands.is_empty());
         }
-        assert!(!settings.commands.is_empty());
     }
 }

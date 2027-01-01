@@ -2,12 +2,14 @@
 
 use aptus_core::address;
 use aptus_core::linux_path;
+use aptus_core::linux_programs;
 use aptus_core::location::Location;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use crate::files::{home, path_of};
+use crate::programs::Computer;
 
 /// What some typed text turned out to be.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,8 +17,8 @@ pub enum Found {
     Folder(Location),
     /// A file to open in its own program.
     Document(Location),
-    /// A command.
-    Command,
+    /// A command, exactly as it is to be run.
+    Command(String),
     /// A full path at which there is nothing.
     Missing(Location),
 }
@@ -35,19 +37,45 @@ pub fn resolve(typed: &str, folder: &Location) -> Option<Location> {
 /// Decides what some text means.  This looks at the disk, so it must run on a
 /// background thread.
 pub fn look(typed: &str, folder: &Location) -> Found {
-    if address::forced_command(typed).is_some() {
-        return Found::Command;
+    if let Some(command) = address::forced_command(typed) {
+        return Found::Command(nearby_command(command, folder));
     }
+    let command = || Found::Command(nearby_command(typed.trim(), folder));
     let Some(place) = resolve(typed, folder) else {
-        return Found::Command;
+        return command();
     };
     let path = path_of(place.text());
     match std::fs::metadata(&path) {
         Ok(details) if details.is_dir() => Found::Folder(place),
         Ok(_) if !is_program(&path) => Found::Document(place),
-        Err(_) if linux_path::is_absolute(typed) => Found::Missing(place),
-        _ => Found::Command,
+        // All of the text is the path of a program, even if it has spaces.
+        Ok(_) => Found::Command(linux_programs::quote(place.text())),
+        // The start of it may be a program, and the rest what to tell it.
+        Err(_) if linux_path::is_absolute(typed) => {
+            let (program, rest) = address::split_command(typed);
+            let program = resolve(program, folder).map(|place| path_of(place.text()));
+            if (!rest.is_empty()) && program.is_some_and(|path| is_program(&path)) {
+                command()
+            } else {
+                Found::Missing(place)
+            }
+        }
+        Err(_) => command(),
     }
+}
+
+/// A shell only looks for programs in the usual places, but it is natural to
+/// type the name of one in the folder that is being viewed.
+fn nearby_command(command: &str, folder: &Location) -> String {
+    let (program, rest) = address::split_command(command);
+    let is_plain = (!program.is_empty()) && (!program.contains('/'));
+    if is_plain && linux_programs::search(program, &Computer).is_none() {
+        let nearby = folder.as_path().map(|_| folder.child(program));
+        if let Some(nearby) = nearby.filter(|place| is_program(&path_of(place.text()))) {
+            return format!("{} {rest}", linux_programs::quote(nearby.text()));
+        }
+    }
+    command.to_string()
 }
 
 /// Whether a file is a program.
