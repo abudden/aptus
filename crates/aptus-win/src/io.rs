@@ -48,6 +48,7 @@ pub enum Reply {
     Drives {
         drives: Vec<Drive>,
         places: Vec<Location>,
+        taken: Duration,
     },
     Nearest {
         wanted: Location,
@@ -108,7 +109,9 @@ impl Io {
 fn perform(job: Job) -> Option<Reply> {
     match job {
         Job::Read(Location::ThisPc) => {
-            Some(Reply::Drives { drives: shell::drives(), places: shell::known_places() })
+            let started = Instant::now();
+            let (drives, places) = (shell::drives(), shell::known_places());
+            Some(Reply::Drives { drives, places, taken: started.elapsed() })
         }
         Job::Read(location) => {
             let started = Instant::now();

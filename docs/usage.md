@@ -32,7 +32,11 @@ The tree shows your own folders (Desktop, Documents and so on), then This PC.
 
 ## Folders that cannot be opened
 
-If a folder is missing or its drive is unavailable, the tab says why and stays where it is.  "Go to the nearest available folder" goes up to the first folder that can be opened.
+If a folder is missing or its drive is unavailable, the tab says why and stays where it is.  Aptus keeps trying, and shows the folder as soon as it can.  "Go to the nearest available folder" goes up to the first folder that can be opened.
+
+## Changes made by other programs
+
+Folders on local disks update almost at once.  Network drives, and drives that can be unplugged, are checked every two seconds, or less often if they are slow.  Everything on screen is also checked when you return to Aptus.
 
 ## Keyboard shortcuts
 

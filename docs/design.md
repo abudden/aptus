@@ -70,7 +70,7 @@ Aptus and its helper exchange single lines of text through the helper's standard
 | Crashes | Third-party extensions run only in the helper process.  If it crashes or hangs, Aptus restarts it and the window is unaffected |
 | Slow to start | Show the window first, load only the visible tab, and load icons, overlays and the helper afterwards |
 | Slow right-click menu | Our menus are built from the configuration and cached registry lookups, with no extensions loaded.  "Show more options" asks the helper, so only that waits |
-| Needs F5 | Watch the open folders for changes.  Windows can [drop notifications when many changes arrive at once](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-readdirectorychangesw), and network servers vary, so also rescan after an overflow, when the window regains focus, and periodically on network drives |
+| Needs F5 | Watch for changes, and check regularly where that is unreliable (see below) |
 | Unavailable network drives | All disk access happens on background threads, kept separate for each drive or share, so one dead server cannot block other tabs.  Late results for a folder you have left are discarded |
 | Tree click opens the wrong folder | The target folder is fixed when the mouse button goes down.  Navigating never collapses folders or moves the tree under the pointer |
 | Unreliable Shift-Delete | Recycle and permanent delete are separate commands with explicit settings; neither checks the Shift key later |
@@ -78,6 +78,20 @@ Aptus and its helper exchange single lines of text through the helper's standard
 Tabs are saved shortly after each change, by writing a new file and swapping it into place, with the previous copy kept (see [files.md](files.md)).  A crash should lose at most about a second of changes.
 
 Overlays are requested from the helper after a folder is displayed and drawn when they arrive.  They are optional: if they compromise speed or stability, they are dropped.
+
+### Noticing changes
+
+**Chosen:** one watch on the top of each local disk, reporting changes in the folders on screen.  Removable and network drives are not watched, but checked at least every two seconds, spending no more than about a fiftieth of the time doing so.
+
+**Alternatives:** watching each open folder separately needs less filtering, but an open handle on a folder stops other programs renaming the folders above it, and prevents a USB drive being ejected.  Relying on the Windows shell's own notifications is simplest, but they are known to be missed.
+
+**What follows:**
+
+- Windows can [drop details when many changes arrive at once](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-readdirectorychangesw).  Aptus then reads every visible folder again.
+- Changes are collected for a tenth of a second, so a program writing many files does not cause many updates.
+- Tabs that are not visible are not updated, but are read again when they are shown.
+- A folder that could not be opened is tried again after twice as long as the last attempt took, and at least every minute.
+- Only one failed tree folder is tried on each drive at a time, so that a dead server is not kept busy.
 
 ### Speed targets
 
@@ -162,4 +176,4 @@ Each is one or more pull requests, linked to an issue.
 | **M4 Refinement** | Split view, locked and renamed tabs, Favourites, pinned folders, large icons, grouping, path completion, address bar commands, dark mode, then phone browsing, overlays and the filter box | All the requirements are met |
 | **M5 Linux** | Choose a toolkit and build the front end on the existing core | To be decided |
 
-M0 is complete.
+M0 is complete.  The code for M1 is complete, but has only been tested under Wine.

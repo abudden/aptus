@@ -13,12 +13,14 @@ use aptus_core::listings::{Failure, Listings};
 use aptus_core::location::Location;
 use aptus_core::session::{Session, Step, Tab};
 use aptus_core::state::{Layout, State, WindowPlacement};
+use aptus_core::tree::NodeState;
 use aptus_core::windows_path;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
@@ -38,11 +40,13 @@ use crate::list::{list_procedure, Side, COLUMNS};
 use crate::popup::Menus;
 use crate::shell::{Drive, DriveKind, TypeCache};
 use crate::theme::{self, Fonts, Theme};
+use crate::watch::{Changed, Watcher};
 use crate::win::{self, pointer, position_of, receive, send, wide, Mailbox, HANDLED};
 use crate::{clipboard, keyboard, log};
 
 const WM_IO_REPLY: u32 = WM_APP + 1;
 pub const WM_HELPER_EVENT: u32 = WM_APP + 2;
+const WM_CHANGED: u32 = WM_APP + 3;
 /// Moves the selection off a heading, once the list has finished changing it.
 pub const WM_SKIP_HEADING: u32 = WM_APP + 4;
 /// Runs the command at the given position in `Command::ALL`.
@@ -51,6 +55,13 @@ pub const WM_RUN_COMMAND: u32 = WM_APP + 5;
 pub const HELPER_TIMER: usize = 1;
 const SAVE_TIMER: usize = 2;
 pub const TEST_TIMER: usize = 3;
+const CHANGE_TIMER: usize = 4;
+const CHECK_TIMER: usize = 5;
+
+/// How long to collect changes before reading the folders again.
+const CHANGE_DELAY_MS: u32 = 100;
+/// How often to see whether any folder is due to be checked.
+const CHECK_INTERVAL_MS: u32 = 500;
 
 /// How long to wait after a change before saving, so that several quick
 /// changes are saved together.
@@ -88,6 +99,9 @@ pub struct App {
 
     io: RefCell<Option<Rc<Io>>>,
     pub listings: RefCell<Listings>,
+    watcher: RefCell<Option<Rc<Watcher>>>,
+    /// Folders that have changed since they were last read.
+    changed: RefCell<HashSet<Location>>,
     drives: RefCell<Vec<Drive>>,
     /// The user's own folders, at the top of the tree.
     pub places: RefCell<Vec<Location>>,
@@ -102,6 +116,7 @@ pub struct App {
     pub menu_target: RefCell<Option<Location>>,
     state_file: PathBuf,
     has_started: Cell<bool>,
+    is_change_timer_running: Cell<bool>,
     /// Whether Alt has been used in a shortcut since it was pressed.
     pub alt_was_used: Cell<bool>,
 }
@@ -188,6 +203,8 @@ impl App {
             measuring: unsafe { CreateCompatibleDC(None) },
             io: RefCell::new(None),
             listings: RefCell::default(),
+            watcher: RefCell::new(None),
+            changed: RefCell::default(),
             drives: RefCell::default(),
             places: RefCell::default(),
             session: RefCell::new(state.session),
@@ -197,6 +214,7 @@ impl App {
             menu_target: RefCell::default(),
             state_file,
             has_started: Cell::new(false),
+            is_change_timer_running: Cell::new(false),
             alt_was_used: Cell::new(false),
         }
     }
@@ -215,6 +233,12 @@ impl App {
         let mut io = self.io.borrow_mut();
         let create = || Rc::new(Io::new(Mailbox::new(self.window.get()), WM_IO_REPLY));
         io.get_or_insert_with(create).clone()
+    }
+
+    fn watcher(&self) -> Rc<Watcher> {
+        let mut watcher = self.watcher.borrow_mut();
+        let create = || Rc::new(Watcher::new(Mailbox::new(self.window.get()), WM_CHANGED));
+        watcher.get_or_insert_with(create).clone()
     }
 
     /// Converts a size designed for a standard screen to this one.
@@ -538,6 +562,7 @@ impl App {
                 self.show_tree(index, pane);
             }
         }
+        self.watch_visible_folders();
         self.arrange();
     }
 
@@ -598,9 +623,9 @@ impl App {
         match reply {
             Reply::Read { location, result, taken } => {
                 log::timing("Read a folder", taken);
-                self.folder_was_read(&location, result);
+                self.folder_was_read(&location, result, taken);
             }
-            Reply::Drives { drives, places } => {
+            Reply::Drives { drives, places, taken } => {
                 let locations = drives.iter().map(|drive| drive.location.clone()).collect();
                 self.drives.replace(drives);
                 self.places.replace(places);
@@ -616,7 +641,7 @@ impl App {
                     .collect();
                 self.remember();
                 let this_pc = Location::ThisPc;
-                self.listings.borrow_mut().receive(&this_pc, Ok(entries));
+                self.listings.borrow_mut().receive(&this_pc, Ok(entries), taken);
                 self.listings.borrow_mut().set_subfolders(&this_pc, locations);
                 self.show_known();
             }
@@ -646,10 +671,11 @@ impl App {
         &self,
         location: &Location,
         result: std::result::Result<Vec<Entry>, Failure>,
+        taken: Duration,
     ) {
         // Keep the selection of a folder that is about to be shown afresh.
         self.remember();
-        let received = self.listings.borrow_mut().receive(location, result);
+        let received = self.listings.borrow_mut().receive(location, result, taken);
         if received.read_again {
             self.read(location);
         }
@@ -657,6 +683,102 @@ impl App {
             self.show_known();
         }
         self.finish_starting();
+    }
+
+    // ----- Keeping up to date -----
+
+    /// The folders in the active tab: those listed, and those open in a tree.
+    fn visible_folders(&self) -> HashSet<Location> {
+        let tab = self.session.borrow().tab().clone();
+        let mut folders: HashSet<Location> =
+            tab.panes.iter().map(|pane| pane.location.clone()).collect();
+        if tab.tree_visible {
+            for side in 0..tab.panes.len() {
+                let rows = self.tree_rows(side);
+                let open = rows.into_iter().filter(|row| row.state != NodeState::Closed);
+                folders.extend(open.map(|row| row.location));
+            }
+        }
+        folders
+    }
+
+    pub fn watch_visible_folders(&self) {
+        self.watcher().set_interest(self.visible_folders());
+    }
+
+    /// Another program has changed something on a watched disk.
+    fn note_changes(&self, changed: Changed) {
+        // If details were lost, any visible folder could have changed.
+        let folders = changed.folders.unwrap_or_else(|| {
+            let watcher = self.watcher();
+            let folders = self.visible_folders();
+            folders.into_iter().filter(|folder| watcher.is_watched(folder)).collect()
+        });
+        self.changed.borrow_mut().extend(folders);
+        // Do not restart the timer, or constant changes would never be shown.
+        // SAFETY: the timer belongs to our window.
+        unsafe {
+            if !self.is_change_timer_running.replace(true) {
+                SetTimer(Some(self.window.get()), CHANGE_TIMER, CHANGE_DELAY_MS, None);
+            }
+        }
+    }
+
+    fn read_changes(&self) {
+        // SAFETY: the timer belongs to our window.
+        let _ = unsafe { KillTimer(Some(self.window.get()), CHANGE_TIMER) };
+        self.is_change_timer_running.set(false);
+        let visible = self.visible_folders();
+        for folder in self.changed.take() {
+            // Other tabs read their folders when they are next shown.
+            if visible.contains(&folder) {
+                self.read(&folder);
+            }
+        }
+    }
+
+    /// Checks folders on drives that do not report changes, and tries again
+    /// those that could not be opened.
+    fn check_unwatched(&self) {
+        let now = Instant::now();
+        let watcher = self.watcher();
+        let listed: Vec<Location> =
+            self.session.borrow().tab().panes.iter().map(|pane| pane.location.clone()).collect();
+        let mut due: Vec<Location> = Vec::new();
+        for folder in &listed {
+            let has_failed = self.failure_of(folder).is_some();
+            let needs_checking = has_failed || (!watcher.is_watched(folder));
+            if needs_checking && self.listings.borrow().is_due(folder, now) {
+                due.push(folder.clone());
+            }
+        }
+        // For the tree, try only one failed folder on each drive, because
+        // each attempt could keep that drive busy for a long time.
+        let mut tried: HashSet<String> = listed
+            .iter()
+            .filter(|folder| self.failure_of(folder).is_some())
+            .map(Location::root)
+            .collect();
+        for folder in self.visible_folders() {
+            let has_failed = self.failure_of(&folder).is_some();
+            let is_due = has_failed && self.listings.borrow().is_due(&folder, now);
+            if is_due && tried.insert(folder.root()) {
+                due.push(folder);
+            }
+        }
+        for folder in due {
+            self.read(&folder);
+        }
+    }
+
+    /// Checks everything on screen, as changes may have been missed.
+    fn check_all(&self) {
+        if self.has_started.get() {
+            for folder in self.visible_folders() {
+                self.read(&folder);
+            }
+            self.read(&Location::ThisPc);
+        }
     }
 
     /// Forgets folders that no tab shows, so that memory use stays small.
@@ -685,6 +807,8 @@ impl App {
         }
         log::timing("Start to first complete paint", win::time_since_process_start());
         self.start_helper();
+        // SAFETY: the timer belongs to our window.
+        unsafe { SetTimer(Some(self.window.get()), CHECK_TIMER, CHECK_INTERVAL_MS, None) };
         // The names of the drives are needed for tabs as well as This PC.
         if self.listings.borrow().is_unknown(&Location::ThisPc) {
             self.read(&Location::ThisPc);
@@ -1167,6 +1291,8 @@ unsafe extern "system" fn window_procedure(
         WM_TIMER => match wparam.0 {
             HELPER_TIMER => app.replace_helper("stopped responding"),
             SAVE_TIMER => app.save_in_background(),
+            CHANGE_TIMER => app.read_changes(),
+            CHECK_TIMER => app.check_unwatched(),
             TEST_TIMER => crate::self_test::tick(app),
             _ => {}
         },
@@ -1185,6 +1311,10 @@ unsafe extern "system" fn window_procedure(
             let _ = SetForegroundWindow(window);
             return LRESULT(1);
         }
+        WM_CHANGED => app.note_changes(receive::<Changed>(lparam)),
+        // A drive has been added or removed.
+        WM_DEVICECHANGE => app.read(&Location::ThisPc),
+        WM_ACTIVATEAPP if (wparam.0 != 0) => app.check_all(),
         WM_IO_REPLY => app.received(receive::<Reply>(lparam)),
         WM_HELPER_EVENT => app.helper_reported(receive(lparam)),
         WM_SKIP_HEADING => app.skip_heading(lparam.0 as usize, wparam.0),

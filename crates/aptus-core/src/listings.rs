@@ -8,6 +8,7 @@ use crate::file_list::{natural_key, Entry};
 use crate::location::Location;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// Why a folder could not be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +36,8 @@ struct Listing {
     is_reading: bool,
     /// Something changed while it was being read, so read it again after.
     is_stale: bool,
+    /// When the last read finished, and how long it took.
+    last_read: Option<(Instant, Duration)>,
 }
 
 /// What a completed read changed.
@@ -78,12 +81,14 @@ impl Listings {
         &mut self,
         location: &Location,
         result: Result<Vec<Entry>, Failure>,
+        taken: Duration,
     ) -> Received {
         let Some(listing) = self.listings.get_mut(location) else {
             // Nobody wants it any longer.
             return Received { is_changed: false, read_again: false };
         };
         listing.is_reading = false;
+        listing.last_read = Some((Instant::now(), taken));
         let read_again = std::mem::take(&mut listing.is_stale);
         let is_changed = match result {
             Ok(entries) => {
@@ -104,6 +109,25 @@ impl Listings {
             }
         };
         Received { is_changed, read_again }
+    }
+
+    /// Whether enough time has passed to check a folder again.  This is for
+    /// drives that do not report changes, and those that have gone away.
+    pub fn is_due(&self, location: &Location, now: Instant) -> bool {
+        const SHORTEST: Duration = Duration::from_secs(2);
+        const LONGEST: Duration = Duration::from_secs(60);
+        let Some(listing) = self.listings.get(location).filter(|listing| !listing.is_reading)
+        else {
+            return false;
+        };
+        let Some((finished, taken)) = listing.last_read else {
+            return false;
+        };
+        // Spend at most a fiftieth of the time reading.  A dead server is
+        // tried more eagerly, as nothing else is happening there.
+        let factor = if listing.failure.is_some() { 2 } else { 50 };
+        let interval = (taken * factor).clamp(SHORTEST, LONGEST);
+        now.duration_since(finished) >= interval
     }
 
     pub fn entries(&self, location: &Location) -> Option<Rc<Vec<Entry>>> {
@@ -147,6 +171,8 @@ fn subfolders(location: &Location, entries: &[Entry]) -> Vec<Subfolder> {
 mod tests {
     use super::*;
 
+    const QUICK: Duration = Duration::from_millis(1);
+
     fn at(path: &str) -> Location {
         Location::path(path)
     }
@@ -166,10 +192,10 @@ mod tests {
         for _ in 0..3 {
             assert!(!listings.request(&folder));
         }
-        let received = listings.receive(&folder, Ok(vec![entry("x", false)]));
+        let received = listings.receive(&folder, Ok(vec![entry("x", false)]), QUICK);
         assert_eq!(received, Received { is_changed: true, read_again: true });
         assert!(listings.request(&folder));
-        let received = listings.receive(&folder, Ok(vec![entry("x", false)]));
+        let received = listings.receive(&folder, Ok(vec![entry("x", false)]), QUICK);
         assert_eq!(received, Received { is_changed: false, read_again: false });
     }
 
@@ -178,16 +204,16 @@ mod tests {
         let mut listings = Listings::default();
         let folder = at(r"H:\a");
         listings.request(&folder);
-        listings.receive(&folder, Ok(vec![entry("x", false)]));
+        listings.receive(&folder, Ok(vec![entry("x", false)]), QUICK);
         listings.request(&folder);
-        assert!(listings.receive(&folder, Err(Failure::Unavailable)).is_changed);
+        assert!(listings.receive(&folder, Err(Failure::Unavailable), QUICK).is_changed);
         assert_eq!(listings.failure(&folder), Some(Failure::Unavailable));
         assert!(listings.entries(&folder).is_none());
         // Still away: nothing on screen needs to change.
         listings.request(&folder);
-        assert!(!listings.receive(&folder, Err(Failure::Unavailable)).is_changed);
+        assert!(!listings.receive(&folder, Err(Failure::Unavailable), QUICK).is_changed);
         listings.request(&folder);
-        assert!(listings.receive(&folder, Ok(vec![entry("x", false)])).is_changed);
+        assert!(listings.receive(&folder, Ok(vec![entry("x", false)]), QUICK).is_changed);
         assert_eq!(listings.failure(&folder), None);
     }
 
@@ -198,7 +224,7 @@ mod tests {
         hidden.hidden = true;
         let entries = vec![entry("b10", true), entry("b9", true), entry("file", false), hidden];
         listings.request(&at(r"C:\"));
-        listings.receive(&at(r"C:\"), Ok(entries));
+        listings.receive(&at(r"C:\"), Ok(entries), QUICK);
         let folder = |path: &str, hidden: bool| Subfolder { location: at(path), hidden };
         assert_eq!(
             listings.subfolders(&at(r"C:\")).unwrap(),
@@ -212,11 +238,34 @@ mod tests {
         for path in [r"C:\a", r"C:\b", r"C:\c"] {
             listings.request(&at(path));
         }
-        listings.receive(&at(r"C:\a"), Ok(vec![]));
-        listings.receive(&at(r"C:\b"), Ok(vec![]));
+        listings.receive(&at(r"C:\a"), Ok(vec![]), QUICK);
+        listings.receive(&at(r"C:\b"), Ok(vec![]), QUICK);
         listings.retain(&HashSet::from([at(r"C:\b")]));
         assert!(listings.is_unknown(&at(r"C:\a")));
         assert!(listings.entries(&at(r"C:\b")).is_some());
         assert!(!listings.is_unknown(&at(r"C:\c")));
+    }
+
+    #[test]
+    fn slow_folders_are_checked_less_often() {
+        let mut listings = Listings::default();
+        let folder = at(r"H:\a");
+        assert!(!listings.is_due(&folder, Instant::now()), "never read");
+        listings.request(&folder);
+        assert!(!listings.is_due(&folder, Instant::now()), "being read");
+        let mut due_after = |result, taken: u64, wait: u64| {
+            listings.receive(&folder, result, Duration::from_millis(taken));
+            let is_due = listings.is_due(&folder, Instant::now() + Duration::from_secs(wait));
+            listings.request(&folder);
+            is_due
+        };
+        assert!(!due_after(Ok(vec![]), 1, 1));
+        assert!(due_after(Ok(vec![]), 1, 3));
+        assert!(!due_after(Ok(vec![]), 200, 3));
+        assert!(due_after(Ok(vec![]), 200, 11));
+        assert!(due_after(Ok(vec![]), 30_000, 61));
+        // A server that takes 20 seconds to fail is tried again after 40.
+        assert!(!due_after(Err(Failure::Unavailable), 20_000, 30));
+        assert!(due_after(Err(Failure::Unavailable), 20_000, 41));
     }
 }

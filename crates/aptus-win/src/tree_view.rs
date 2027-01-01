@@ -208,6 +208,7 @@ impl App {
             self.read(location);
         }
         self.show_tree(index, &pane);
+        self.watch_visible_folders();
         self.save_soon();
     }
 
