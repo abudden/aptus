@@ -1,6 +1,8 @@
 #include "window.h"
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -11,9 +13,11 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPointer>
+#include <QProgressDialog>
 #include <QPushButton>
 #include <QScreen>
 #include <QShortcut>
@@ -25,6 +29,7 @@
 #include <QWindow>
 
 #include "aptus-linux/src/bridge.rs.h"
+#include "files.h"
 #include "list.h"
 #include "tabs.h"
 #include "theme.h"
@@ -82,18 +87,13 @@ class Window : public QWidget {
     QTimer timer;
     /// The width of the tree while it is hidden, so that it can come back.
     int tree_width = 260;
-    bool has_closed = false;
 
     int shown_tree_width() const { return tree->isVisible() ? tree->width() : tree_width; }
 
   protected:
     void closeEvent(QCloseEvent *event) override {
-        // Everything must be saved before the window is gone.
-        if (!has_closed) {
-            has_closed = true;
-            on_closing();
-        }
         event->accept();
+        on_closing();
     }
 
     void changeEvent(QEvent *event) override {
@@ -328,6 +328,8 @@ void start(rust::Slice<const std::uint8_t> regular, rust::Slice<const std::uint8
                                     static_cast<qsizetype>(font.size())));
     }
     choose_icon_theme();
+    // Changes to files carry on after the window is closed.
+    QApplication::setQuitOnLastWindowClosed(false);
 }
 
 void create_window(rust::Slice<const std::uint8_t> picture, WindowPlace place,
@@ -355,6 +357,12 @@ void create_window(rust::Slice<const std::uint8_t> picture, WindowPlace place,
     }
     window->splitter->setSizes({window->tree_width, window->width() - window->tree_width});
     window->list->set_columns(columns);
+    QObject::connect(QApplication::clipboard(), &QClipboard::dataChanged, window, [] {
+        // Aptus itself put it there, which it knows already.
+        if (!QApplication::clipboard()->ownsClipboard()) {
+            on_clipboard();
+        }
+    });
 }
 
 void show_window() { window->show(); }
@@ -362,6 +370,8 @@ void show_window() { window->show(); }
 void run() { QApplication::exec(); }
 
 void quit() { window->close(); }
+
+void stop() { QApplication::quit(); }
 
 void wake() { QMetaObject::invokeMethod(qApp, [] { on_wake(); }, Qt::QueuedConnection); }
 
@@ -470,9 +480,16 @@ void hide_explanation() {
 
 ListState list_state() { return window->list->state(); }
 
-void select_rows(rust::Slice<const std::int32_t> rows) { window->list->select(rows); }
+void select_rows(rust::Slice<const std::int32_t> rows) {
+    window->list->select(rows);
+    if (!rows.empty()) {
+        window->list->go_to(rows[0]);
+    }
+}
 
 void focus_list() { window->list->setFocus(); }
+
+void show_cut(rust::Slice<const std::int32_t> rows) { window->list->show_cut(rows); }
 
 void show_status(rust::Str text, bool is_warning) {
     QPalette palette = QApplication::palette();
@@ -502,20 +519,109 @@ void show_menu(rust::Slice<const MenuLook> items) {
 
 void edit_tab(std::int32_t index, rust::Str text) { window->tabs->edit(index, to_qt(text)); }
 
-void show_report(rust::Str title, rust::Str text) {
+void edit_name(rust::Str tree_place, rust::Str name, std::int32_t selected) {
+    if (tree_place.empty()) {
+        window->list->edit(to_qt(name), selected);
+    } else {
+        window->tree->edit(tree_place, to_qt(name), selected);
+    }
+}
+
+void show_report(std::int32_t number, rust::Str title, rust::Str text) {
     auto *dialog = new QDialog(window);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowTitle(to_qt(title));
     auto *layout = new QVBoxLayout(dialog);
     auto *box = new QPlainTextEdit(to_qt(text), dialog);
+    box->setObjectName(QString::number(number));
     box->setReadOnly(true);
-    box->setTabStopDistance(220);
+    box->setTabStopDistance(box->fontMetrics().horizontalAdvance("n") * 24);
     layout->addWidget(box);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
     QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::close);
     layout->addWidget(buttons);
-    dialog->resize(640, 420);
-    dialog->open();
+    dialog->resize(600, (number == 0) ? 420 : 280);
+    dialog->show();
+}
+
+bool update_report(std::int32_t number, rust::Str text) {
+    auto *box = window->findChild<QPlainTextEdit *>(QString::number(number));
+    if (!box) {
+        return false;
+    }
+    box->setPlainText(to_qt(text));
+    return true;
+}
+
+void ask(std::int32_t number, rust::Str title, rust::Str text,
+         rust::Slice<const rust::String> buttons, rust::Str for_all) {
+    // If the window has been closed, its questions must still be seen.
+    auto *box = new QMessageBox(window->isVisible() ? window.data() : nullptr);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setIcon(QMessageBox::Warning);
+    box->setWindowTitle(to_qt(title));
+    box->setTextFormat(Qt::PlainText);
+    box->setText(to_qt(text));
+    QPushButton *last = nullptr;
+    for (std::size_t index = 0; index < buttons.size(); ++index) {
+        // The first letter chooses the button.  They all have the same role so
+        // that no desktop puts them in another order.
+        const QString name = "&" + to_qt(buttons[index]);
+        last = box->addButton(name, QMessageBox::ActionRole);
+        last->setProperty("number", static_cast<int>(index));
+        if (index == 0) {
+            box->setDefaultButton(last);
+        }
+    }
+    box->setEscapeButton(last);
+    if (!for_all.empty()) {
+        box->setCheckBox(new QCheckBox(to_qt(for_all), box));
+    }
+    QObject::connect(box, &QMessageBox::finished, box, [box, last, number] {
+        const QAbstractButton *button = box->clickedButton() ? box->clickedButton() : last;
+        const bool is_for_all = box->checkBox() && box->checkBox()->isChecked();
+        on_answer(number, button->property("number").toInt(), is_for_all);
+    });
+    box->open();
+}
+
+namespace {
+
+/// The windows that show how far operations have got.
+QHash<int, QProgressDialog *> &progress_windows() {
+    static QHash<int, QProgressDialog *> windows;
+    return windows;
+}
+
+} // namespace
+
+void show_progress(std::int32_t number, rust::Str title, rust::Str name, std::int32_t permille) {
+    QProgressDialog *&dialog = progress_windows()[number];
+    if (!dialog) {
+        // It belongs to no other window, so that it stays if Aptus is closed.
+        dialog = new QProgressDialog();
+        dialog->setWindowTitle(to_qt(title));
+        dialog->setCancelButtonText(words("button.cancel"));
+        dialog->setRange(0, 1000);
+        dialog->setAutoClose(false);
+        dialog->setAutoReset(false);
+        dialog->setMinimumWidth(420);
+        QObject::connect(dialog, &QProgressDialog::canceled, dialog,
+                         [number] { on_cancel(number); });
+        // Do not take the keyboard from whatever the user is doing now.
+        dialog->setAttribute(Qt::WA_ShowWithoutActivating);
+        dialog->show();
+    }
+    dialog->setLabelText(dialog->fontMetrics().elidedText(to_qt(name), Qt::ElideMiddle, 380));
+    dialog->setValue(permille);
+}
+
+void hide_progress(std::int32_t number) {
+    if (QProgressDialog *dialog = progress_windows().take(number)) {
+        dialog->disconnect();
+        dialog->hide();
+        dialog->deleteLater();
+    }
 }
 
 // ----- For the self-test -----

@@ -145,6 +145,23 @@ Overlays are requested from a separate process after a folder is displayed and d
 - When files are moved into Aptus by dragging, Aptus moves them itself and tells the other program that nothing is left to do, so that program cannot delete the originals.
 - Aptus's Undo is separate from Explorer's.
 
+### Changing files on Linux
+
+**Chosen:** Aptus does the work itself, on a thread for each operation (`change.rs`).
+
+**Alternatives:** Linux has no part of the system that does this for every program, as Windows does.  Each desktop has a library of its own, which would bring in much of that desktop.  Running the `cp`, `mv` and `gio` programs would be simple, but they cannot ask questions or report progress properly, and their errors are only text for people.
+
+**What follows:**
+
+- Nothing is replaced unless the user has just agreed.  Linux is asked to refuse otherwise, so there is no moment at which a new file could be lost.
+- Each file is copied under a temporary name (`.aptus-….part`) and renamed when it is complete.
+- Moving to another drive copies everything first.  Then it deletes only the files that were copied, and only if they have not changed since.  If anything went wrong, all the originals stay.
+- Links are copied and deleted as links.  What they lead to is never touched.
+- A folder with another drive connected inside it cannot be moved or deleted.
+- After one folder was put into another of the same name, Undo takes out only what was added.  A copy that replaced a file cannot be undone, as that would leave neither.
+- The wastebasket follows [freedesktop.org's specification](https://specifications.freedesktop.org/trash-spec/latest/), so other programs can restore files from it too.
+- Closing the window during an operation only hides it, and Aptus ends when the operation does.
+
 ### Speed targets
 
 These are starting points, to be revised after the prototype and measured on the owner's PC.
@@ -347,4 +364,4 @@ Each is one or more pull requests, linked to an issue.
 | **M4 Refinement** | Split view, locked and renamed tabs, Favourites, pinned folders, large icons, grouping, path completion, address bar commands, dark mode, then phone browsing, overlays and the filter box | All the requirements are met |
 | **M5 Linux** | Tabs, tree, details view, saved state, file operations with the wastebasket and Undo, and the main menu items for other programs, using Qt 6 | It can be used daily on Linux |
 
-M0 to M4 are complete.  M5 is being written in four parts: the shared core, browsing, changing files, and menus with other programs.  Browsing works.
+M0 to M4 are complete.  M5 is being written in four parts: the shared core, browsing, changing files, and menus with other programs.  Browsing and changing files work.

@@ -5,11 +5,13 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QMimeDatabase>
+#include <QSet>
 #include <QTreeView>
 #include <array>
 #include <optional>
 
 #include "aptus-linux/src/bridge.rs.h"
+#include "files.h"
 
 namespace aptus {
 
@@ -23,6 +25,8 @@ class Files : public QAbstractTableModel {
     void replace(rust::Box<ListData> data);
     QString name(int row) const;
     bool is_folder(int row) const { return data_ && (*data_)->is_folder(row); }
+    /// The row with exactly this name, or -1.
+    int row_of(const QString &name) const;
     int find(const QString &text, int start) const;
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
@@ -53,10 +57,18 @@ class List : public QTreeView {
                     bool descending);
     ListState state() const;
     void select(rust::Slice<const std::int32_t> rows);
+    /// Gives a row the keyboard without selecting it, and shows it.
+    void go_to(int row);
     void set_columns(rust::Slice<const std::int32_t> columns);
     /// The widths, where zero for the name means as wide as necessary.
     std::array<std::int32_t, ColumnCount> columns() const;
     void fit_name_column();
+    void show_cut(rust::Slice<const std::int32_t> rows);
+    /// Shows a box for a new name over the one that a file has.
+    void edit(const QString &name, int selected);
+    bool is_cut(int row) const { return cut_.contains(row); }
+    /// The folder that files would be dropped in, or -1.
+    int drop_row() const { return drop_row_; }
     /// The space for a name after its icon.
     int width_of_name(int row) const;
 
@@ -70,10 +82,25 @@ class List : public QTreeView {
     void changeEvent(QEvent *event) override;
     void selectionChanged(const QItemSelection &selected,
                           const QItemSelection &deselected) override;
+    void startDrag(Qt::DropActions actions) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dragMoveEvent(QDragMoveEvent *event) override;
+    void dragLeaveEvent(QDragLeaveEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
+    void scrollContentsBy(int x, int y) override;
     void drawBranches(QPainter *, const QRect &, const QModelIndex &) const override {}
 
   private:
     Files *files_;
+    DropPlace drop_place(QPoint position) const;
+    void set_drop_row(int row);
+    void place_editor();
+
+    QSet<int> cut_;
+    int drop_row_ = -1;
+    QPointer<NameBox> editor_;
+    /// The name that the file being renamed has now.
+    QString edited_;
     bool is_name_automatic_ = true;
     /// Whether the program is changing something, rather than the user.
     bool is_changing_ = false;

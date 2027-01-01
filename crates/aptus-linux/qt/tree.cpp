@@ -21,12 +21,15 @@ constexpr int ICON_SPACE = 21;
 constexpr int MARGIN = 3;
 /// The space around the line below the pinned folders.
 constexpr int LINE_SPACE = 5;
+/// How long to hold files over a closed folder to open it.
+constexpr int HOLD_MS = 700;
 } // namespace
 
 Tree::Tree(QWidget *parent) : QAbstractScrollArea(parent) {
     setFrameShape(QFrame::NoFrame);
     setFocusPolicy(Qt::StrongFocus);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setAcceptDrops(true);
     viewport()->setMouseTracking(true);
     viewport()->setBackgroundRole(QPalette::Base);
 }
@@ -275,6 +278,7 @@ void Tree::contextMenuEvent(QContextMenuEvent *event) {
     const bool is_keyboard = event->reason() == QContextMenuEvent::Keyboard;
     const int row = is_keyboard ? chosen_row() : row_at(viewport()->mapFromGlobal(event->globalPos()));
     if (row >= 0) {
+        choose(row);
         act("menu", row);
     }
 }
@@ -295,6 +299,90 @@ bool Tree::viewportEvent(QEvent *event) {
         return true;
     }
     return QAbstractScrollArea::viewportEvent(event);
+}
+
+// ----- Dropping files -----
+
+DropPlace Tree::drop_place(QPoint position) const {
+    DropPlace place;
+    const int row = row_at(position);
+    if (row >= 0) {
+        place.place = rows_[row].place;
+    }
+    return place;
+}
+
+void Tree::dragEnterEvent(QDragEnterEvent *event) { files_entered(event); }
+
+void Tree::dragMoveEvent(QDragMoveEvent *event) {
+    const QPoint position = event->position().toPoint();
+    const int row = row_at(position);
+    if (row != hovered_) {
+        hovered_ = row;
+        viewport()->update();
+        hold_.start(HOLD_MS, this);
+    }
+    if (row < 0) {
+        event->ignore();
+        return;
+    }
+    files_moved(event, drop_place(position));
+    const int edge = row_height();
+    const int from_top = position.y() - fixed_height();
+    if ((from_top >= 0) && (from_top < edge)) {
+        verticalScrollBar()->triggerAction(QScrollBar::SliderSingleStepSub);
+    } else if (position.y() > (viewport()->height() - edge)) {
+        verticalScrollBar()->triggerAction(QScrollBar::SliderSingleStepAdd);
+    }
+}
+
+void Tree::timerEvent(QTimerEvent *event) {
+    if (event->timerId() != hold_.timerId()) {
+        QAbstractScrollArea::timerEvent(event);
+        return;
+    }
+    hold_.stop();
+    if ((hovered_ >= 0) && rows_[hovered_].has_arrow && (!rows_[hovered_].is_open)) {
+        act("open", hovered_);
+    }
+}
+
+void Tree::dragLeaveEvent(QDragLeaveEvent *) {
+    hold_.stop();
+    hovered_ = -1;
+    viewport()->update();
+}
+
+void Tree::dropEvent(QDropEvent *event) {
+    const QPoint position = event->position().toPoint();
+    hold_.stop();
+    if (row_at(position) >= 0) {
+        files_dropped(event, drop_place(position));
+    }
+}
+
+// ----- Typing a new name -----
+
+void Tree::edit(rust::Str place, const QString &name, int selected) {
+    delete editor_;
+    for (std::size_t position = 0; position < rows_.size(); ++position) {
+        const int row = static_cast<int>(position);
+        const bool is_chosen = (chosen_row() < 0) || (rows_[position].is_pinned == chosen_pin_);
+        if ((to_qt(rows_[position].place) != to_qt(place)) || (!is_chosen)) {
+            continue;
+        }
+        reveal(row);
+        QRect area = area_of(row);
+        area.setLeft(MARGIN + (rows_[position].depth * INDENT) + ARROW_SPACE + ICON_SPACE - 6);
+        editor_ = new NameBox(name, selected, viewport());
+        const int height = editor_->sizeHint().height();
+        area.setTop(area.center().y() - (height / 2));
+        area.setHeight(height);
+        editor_->setGeometry(area);
+        editor_->show();
+        editor_->setFocus();
+        return;
+    }
 }
 
 // ----- The keyboard -----

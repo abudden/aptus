@@ -57,6 +57,18 @@ fn enter_address(text: &str) {
     app::handle(Event::AddressEntered(ffi::address_text()));
 }
 
+/// Types a name in the box that is open for it.
+fn enter_name(name: &str) {
+    app::handle(Event::NameEntered { name: name.to_string(), has_left: false });
+}
+
+/// Presses a button of the question on screen.
+fn answer(button: usize) {
+    if let Some(number) = app::with(|app| app.operations.question()) {
+        app::handle(Event::Answered { number, button, is_for_all: true });
+    }
+}
+
 /// A name that is not text, which Linux allows.
 const ODD_NAME: &[u8] = b"caf\xe9";
 
@@ -199,6 +211,149 @@ const CHECKS: &[Check] = &[
         // Nothing is private from the administrator, as in a container.
         act: |folder| go(folder, "files/file2.txt"),
         expect: |app, folder| app.listings.failure(&at(folder, "files/file2.txt")).is_some(),
+    },
+    Check {
+        name: "creates a folder and offers to name it",
+        act: |folder| {
+            go(folder, "other");
+            run(Command::NewFolder);
+        },
+        expect: |app, _| (app.shown_names().len() == 1) && app.operations.is_renaming(),
+    },
+    Check {
+        name: "refuses a name that is not allowed",
+        act: |_| enter_name("a/b"),
+        expect: |app, _| app.message().is_some() && app.operations.is_renaming(),
+    },
+    Check {
+        name: "gives it the name that was typed",
+        act: |_| enter_name("made"),
+        expect: |app, _| (app.shown_names() == ["made"]) && (selected(app) == ["made"]),
+    },
+    Check {
+        name: "undoes the new name and then the new folder",
+        act: |_| {
+            run(Command::Undo);
+            ffi::process_events(200);
+            run(Command::Undo);
+        },
+        expect: |app, _| app.shown_names().is_empty(),
+    },
+    Check {
+        name: "copies and pastes",
+        act: |folder| {
+            fs::write(folder.join("files/one.txt"), "one").expect("the file can be written");
+            go(folder, "files");
+            ffi::process_events(200);
+            select(&["one.txt", "sub"]);
+            run(Command::Copy);
+            go(folder, "other");
+            run(Command::Paste);
+        },
+        expect: |app, folder| {
+            (app.shown_names() == ["sub", "one.txt"])
+                && (selected(app).len() == 2)
+                && folder.join("files/one.txt").exists()
+        },
+    },
+    Check {
+        name: "asks when a name is taken",
+        act: |_| run(Command::Paste),
+        expect: |app, _| app.operations.question().is_some(),
+    },
+    Check {
+        name: "keeps both, for every file",
+        // The buttons are Replace, Keep both, Skip and Cancel.
+        act: |_| answer(1),
+        expect: |app, _| app.shown_names().contains(&"one (2).txt".to_string()),
+    },
+    Check {
+        name: "moves to the wastebasket without asking",
+        act: |_| {
+            select(&["one (2).txt"]);
+            run(Command::Delete);
+        },
+        expect: |app, _| {
+            (!app.shown_names().contains(&"one (2).txt".to_string()))
+                && app.operations.question().is_none()
+        },
+    },
+    Check {
+        name: "brings it back",
+        act: |_| run(Command::Undo),
+        expect: |app, _| app.shown_names().contains(&"one (2).txt".to_string()),
+    },
+    Check {
+        name: "asks before deleting for good",
+        act: |_| {
+            select(&["one (2).txt"]);
+            run(Command::DeletePermanently);
+        },
+        expect: |app, _| app.operations.question().is_some(),
+    },
+    Check {
+        name: "does nothing if the answer is no",
+        act: |_| {
+            answer(1);
+            ffi::process_events(200);
+        },
+        expect: |app, _| app.shown_names().contains(&"one (2).txt".to_string()),
+    },
+    Check {
+        name: "deletes if the answer is yes",
+        act: |_| {
+            run(Command::DeletePermanently);
+            answer(0);
+        },
+        expect: |app, _| !app.shown_names().contains(&"one (2).txt".to_string()),
+    },
+    Check {
+        name: "cuts and pastes",
+        act: |folder| {
+            select(&["one.txt"]);
+            run(Command::Cut);
+            go(folder, "files/sub");
+            run(Command::Paste);
+        },
+        expect: |app, folder| {
+            app.shown_names().contains(&"one.txt".to_string())
+                && (!folder.join("other/one.txt").exists())
+                && app.operations.cut.is_empty()
+        },
+    },
+    Check {
+        name: "undoes the move",
+        act: |_| run(Command::Undo),
+        expect: |app, folder| {
+            (app.shown_names() == ["inside.txt"]) && folder.join("other/one.txt").exists()
+        },
+    },
+    Check {
+        name: "moves what is dropped on a folder",
+        act: |folder| {
+            let file = at(folder, "other/one.txt");
+            app::handle(Event::Drag(aptus_core::linux_files::to_uri(file.text())));
+            let place = at(folder, "other/sub");
+            let effect = app::with(|app| app.drag_effect(&place, false, false));
+            if let Some(effect) = effect {
+                app::handle(Event::Drop { folder: place, effect });
+            }
+        },
+        expect: |_, folder| {
+            folder.join("other/sub/one.txt").exists() && (!folder.join("other/one.txt").exists())
+        },
+    },
+    Check {
+        name: "creates a link",
+        act: |_| {
+            select(&["inside.txt"]);
+            run(Command::CreateShortcut);
+        },
+        expect: |app, folder| {
+            let link = folder.join("files/sub/Link to inside.txt");
+            (app.shown_names().len() == 2)
+                && fs::read_link(link).is_ok_and(|to| to == folder.join("files/sub/inside.txt"))
+        },
     },
     Check {
         name: "opens a new tab beside this one",
@@ -363,6 +518,9 @@ pub fn run_all() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Keep what is deleted out of the user's own wastebasket.
+    // SAFETY: no other threads have been started yet.
+    unsafe { std::env::set_var("XDG_DATA_HOME", folder.join("data")) };
     app::create(app::Options { folders: Vec::new(), own_folder: folder.clone() });
     ffi::show_window();
     // Later checks depend on earlier ones, so stop at the first failure.

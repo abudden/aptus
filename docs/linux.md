@@ -20,13 +20,17 @@ To open a folder in a new tab, give its path: `aptus ~/Documents`.
 - Paths are written with `/`, and capital letters matter.  `~` stands for your home folder in the address box.
 - Names that start with a dot are hidden.
 - Icons and the names of types of file come from the desktop, so they look like those in its other programs.
+- Files are deleted to the desktop's own wastebasket.  A USB drive has one of its own, in a hidden folder on it.  Network drives have none, so there Aptus asks first.
+- Copies have Aptus's own progress window.  They carry on if Aptus is closed.
+- When a name is taken, Aptus asks whether to replace the file, keep both or skip it.  Two folders of the same name are put together.
+- "Create link" makes a symbolic link, which other programs treat like the file itself.
 - "Open in file manager" shows the folder in the desktop's own file manager.
 
 ## What is missing
 
 - Split tabs, large icons, grouping, the filter box, the Options window, and your own commands.
 - Phones, pictures over icons and "Show more options", which depend on Windows.
-- Changing files, and the menu items for other programs.  These are being written.
+- The menu items for other programs.  These are being written.
 
 ## If something goes wrong
 

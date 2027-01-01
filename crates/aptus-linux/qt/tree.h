@@ -5,9 +5,11 @@
 #pragma once
 
 #include <QAbstractScrollArea>
+#include <QBasicTimer>
 #include <vector>
 
 #include "aptus-linux/src/bridge.rs.h"
+#include "files.h"
 
 namespace aptus {
 
@@ -18,6 +20,8 @@ class Tree : public QAbstractScrollArea {
     void set_rows(rust::Slice<const TreeLook> rows, bool pins_stay, bool reveal);
     /// The folder that the keyboard is on, or nothing.
     rust::String chosen() const;
+    /// Shows a box for a new name over the one that a folder has.
+    void edit(rust::Str place, const QString &name, int selected);
 
   protected:
     void paintEvent(QPaintEvent *event) override;
@@ -31,6 +35,11 @@ class Tree : public QAbstractScrollArea {
     void focusInEvent(QFocusEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
     void leaveEvent(QEvent *event) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dragMoveEvent(QDragMoveEvent *event) override;
+    void dragLeaveEvent(QDragLeaveEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
+    void timerEvent(QTimerEvent *event) override;
     bool viewportEvent(QEvent *event) override;
 
   private:
@@ -47,6 +56,8 @@ class Tree : public QAbstractScrollArea {
     void choose(int row);
     void act(const char *action, int row);
 
+    DropPlace drop_place(QPoint position) const;
+
     std::vector<TreeLook> rows_;
     bool pins_stay_ = true;
     int hovered_ = -1;
@@ -56,6 +67,9 @@ class Tree : public QAbstractScrollArea {
     bool chosen_pin_ = false;
     /// The folder under the pointer when the button went down.
     rust::String pressed_;
+    /// Opens a folder that files are held over.
+    QBasicTimer hold_;
+    QPointer<NameBox> editor_;
 };
 
 } // namespace aptus

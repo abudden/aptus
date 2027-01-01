@@ -8,7 +8,7 @@ You need Git, bash, Docker and Docker Compose.  Everything else is downloaded in
 | `scripts/build-linux.sh` | Builds `dist/aptus` for 64-bit Linux |
 | `scripts/test.sh` | Runs the tests of the portable core on Linux |
 | `scripts/ui-test.sh` | Runs `dist/aptus.exe` under Wine on a virtual screen and makes it check itself.  Run `scripts/build.sh` first |
-| `scripts/ui-test-linux.sh` | Makes `dist/aptus` check itself, without a screen.  Run `scripts/build-linux.sh` first |
+| `scripts/ui-test-linux.sh` | Tests copying, moving and deleting with real files, and then makes `dist/aptus` check itself, without a screen.  Run `scripts/build-linux.sh` first |
 
 The first run takes several minutes, because it downloads the Rust image.  Later runs reuse the downloads and compiled code in the `target` folder, which can be deleted at any time.
 
@@ -96,5 +96,6 @@ A program built in this way uses Microsoft's compiler tools, while the scripts u
 
 - **Core tests:** tabs, history, the directory tree, saving, unavailable drives, sorting, formatting, translations and the messages exchanged with the helper process.
 - **UI test:** operates the real window through its commands and checks the results, using `aptus.exe --self-test`.  The same option works on Windows.  It checks that things work, not how fast they are.
+- **Linux file tests:** copy, move, delete and restore real files in temporary folders on two drives, including everything that could lose some.
 - **Linux UI test:** does the same for the Linux version, with `aptus --self-test`.  It needs no screen.
 - **By hand, on Windows:** anything involving shell extensions, dark scroll bars and menus, network drives, or speed.  See the checklist in [prototype.md](prototype.md).

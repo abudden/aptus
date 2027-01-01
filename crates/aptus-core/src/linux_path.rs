@@ -100,6 +100,14 @@ pub fn resolve(typed: &str, folder: &str, home: &str) -> Option<String> {
     } else {
         format!("{folder}/{text}")
     };
+    resolve_path(&full)
+}
+
+/// Removes `.`, `..` and any extra `/` from a full path.
+pub fn resolve_path(full: &str) -> Option<String> {
+    if !full.starts_with('/') {
+        return None;
+    }
     let mut names: Vec<&str> = Vec::new();
     for name in full.split('/') {
         match name {

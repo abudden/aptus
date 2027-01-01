@@ -24,6 +24,7 @@ void create_window(rust::Slice<const std::uint8_t> icon, WindowPlace place,
 void show_window();
 void run();
 void quit();
+void stop();
 void wake();
 void set_timer(std::int32_t milliseconds);
 void come_forward(rust::Str token);
@@ -45,11 +46,29 @@ void hide_explanation();
 ListState list_state();
 void select_rows(rust::Slice<const std::int32_t> rows);
 void focus_list();
+void show_cut(rust::Slice<const std::int32_t> rows);
 void show_status(rust::Str text, bool is_warning);
 
 void show_menu(rust::Slice<const MenuLook> items);
 void edit_tab(std::int32_t index, rust::Str text);
-void show_report(rust::Str title, rust::Str text);
+void edit_name(rust::Str tree_place, rust::Str name, std::int32_t selected);
+void end_editing();
+void show_report(std::int32_t number, rust::Str title, rust::Str text);
+bool update_report(std::int32_t number, rust::Str text);
+void ask(std::int32_t number, rust::Str title, rust::Str text,
+         rust::Slice<const rust::String> buttons, rust::Str for_all);
+void show_progress(std::int32_t number, rust::Str title, rust::Str name, std::int32_t permille);
+void hide_progress(std::int32_t number);
+
+void copy_files(rust::Str uris, rust::Str desktop_text, rust::Str plain_text, bool is_cut);
+void copy_text(rust::Str text);
+void clear_clipboard();
+bool clipboard_has_files();
+rust::String clipboard_files();
+
+rust::String local_time();
+rust::String time_text(std::int64_t seconds);
+rust::String type_name(rust::Str name);
 
 void process_events(std::int32_t milliseconds);
 void press_keys(rust::Str keys);

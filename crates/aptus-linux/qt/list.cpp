@@ -3,9 +3,11 @@
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QDateTime>
+#include <QDrag>
 #include <QHeaderView>
 #include <QHelpEvent>
 #include <QLocale>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScrollBar>
@@ -68,14 +70,19 @@ class Painter : public QStyledItemDelegate {
         if (option.state & QStyle::State_Selected) {
             painter->fillRect(area, c.selection);
         }
-        painter->setPen(c.text);
+        const auto *list = static_cast<const List *>(option.widget);
+        const int row = index.row();
+        if (row == list->drop_row()) {
+            painter->fillRect(area, c.hover);
+        }
+        painter->setPen(list->is_cut(row) ? c.faint_text : c.text);
         painter->setFont(option.font);
         QRect space = area.adjusted(4, 0, -4, 0);
         const QString text = index.data(Qt::DisplayRole).toString();
         if (index.column() == NameColumn) {
             const QIcon picture = index.data(Qt::DecorationRole).value<QIcon>();
             const int top = area.top() + ((area.height() - ICON) / 2);
-            const bool is_faint = index.data(Qt::UserRole).toBool();
+            const bool is_faint = index.data(Qt::UserRole).toBool() || list->is_cut(row);
             painter->setOpacity(is_faint ? 0.5 : 1.0);
             picture.paint(painter, space.left(), top, ICON, ICON);
             painter->setOpacity(1.0);
@@ -113,6 +120,15 @@ int Files::columnCount(const QModelIndex &parent) const {
 }
 
 QString Files::name(int row) const { return data_ ? to_qt((*data_)->name(row)) : QString(); }
+
+int Files::row_of(const QString &name) const {
+    for (int row = 0; row < rowCount(); ++row) {
+        if (this->name(row) == name) {
+            return row;
+        }
+    }
+    return -1;
+}
 
 int Files::find(const QString &text, int start) const {
     const QByteArray bytes = text.toUtf8();
@@ -194,7 +210,8 @@ QVariant Files::headerData(int section, Qt::Orientation orientation, int role) c
 }
 
 Qt::ItemFlags Files::flags(const QModelIndex &index) const {
-    return index.isValid() ? (Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemNeverHasChildren)
+    return index.isValid() ? (Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled |
+                              Qt::ItemNeverHasChildren)
                            : Qt::NoItemFlags;
 }
 
@@ -216,6 +233,8 @@ List::List(QWidget *parent) : QTreeView(parent), files_(new Files(this)) {
     setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     setEditTriggers(QAbstractItemView::NoEditTriggers);
     setExpandsOnDoubleClick(false);
+    setDragEnabled(true);
+    setAcceptDrops(true);
 
     QHeaderView *heading = header();
     heading->setStretchLastSection(false);
@@ -320,6 +339,7 @@ void List::show_files(rust::Box<ListData> data, const ListState &state, int sort
         scrollTo(files_->index(state.focused, 0));
     }
     is_changing_ = false;
+    place_editor();
 }
 
 ListState List::state() const {
@@ -349,6 +369,12 @@ void List::select(rust::Slice<const std::int32_t> rows) {
         start = end + 1;
     }
     selectionModel()->select(selection, QItemSelectionModel::ClearAndSelect);
+}
+
+void List::go_to(int row) {
+    const QModelIndex index = files_->index(row, 0);
+    selectionModel()->setCurrentIndex(index, QItemSelectionModel::NoUpdate);
+    scrollTo(index);
 }
 
 void List::selectionChanged(const QItemSelection &selected, const QItemSelection &deselected) {
@@ -405,6 +431,113 @@ void List::contextMenuEvent(QContextMenuEvent *event) {
         clearSelection();
         on_list("background-menu", -1);
     }
+}
+
+// ----- Dragging -----
+
+void List::startDrag(Qt::DropActions) {
+    const rust::String uris = dragged_files();
+    if (uris.empty()) {
+        return;
+    }
+    auto *data = new QMimeData();
+    data->setData("text/uri-list", QByteArray(uris.data(), static_cast<qsizetype>(uris.size())));
+    auto *drag = new QDrag(this);
+    drag->setMimeData(data);
+    const QModelIndex index = currentIndex().siblingAtColumn(0);
+    drag->setPixmap(index.data(Qt::DecorationRole).value<QIcon>().pixmap(32, 32));
+    // Whoever receives the files does the work, even to move them.
+    drag->exec(Qt::CopyAction | Qt::MoveAction | Qt::LinkAction, Qt::MoveAction);
+}
+
+DropPlace List::drop_place(QPoint position) const {
+    DropPlace place;
+    const QModelIndex index = indexAt(position);
+    if (index.isValid() && files_->is_folder(index.row())) {
+        place.row = index.row();
+    }
+    return place;
+}
+
+void List::set_drop_row(int row) {
+    if (row != drop_row_) {
+        drop_row_ = row;
+        viewport()->update();
+    }
+}
+
+void List::dragEnterEvent(QDragEnterEvent *event) { files_entered(event); }
+
+void List::dragMoveEvent(QDragMoveEvent *event) {
+    const QPoint position = event->position().toPoint();
+    DropPlace place = drop_place(position);
+    const bool can_drop = files_moved(event, place);
+    set_drop_row(can_drop ? place.row : -1);
+    // Near the top or bottom, scroll.
+    const int height = viewport()->height();
+    const int step = (position.y() < 20) ? -1 : ((position.y() > (height - 20)) ? 1 : 0);
+    if (step != 0) {
+        verticalScrollBar()->setValue(verticalScrollBar()->value() + step);
+    }
+}
+
+void List::dragLeaveEvent(QDragLeaveEvent *) { set_drop_row(-1); }
+
+void List::dropEvent(QDropEvent *event) {
+    set_drop_row(-1);
+    setState(QAbstractItemView::NoState);
+    files_dropped(event, drop_place(event->position().toPoint()));
+}
+
+void List::show_cut(rust::Slice<const std::int32_t> rows) {
+    const QSet<int> cut(rows.begin(), rows.end());
+    if (cut != cut_) {
+        cut_ = cut;
+        viewport()->update();
+    }
+}
+
+// ----- Typing a new name -----
+
+void List::edit(const QString &name, int selected) {
+    delete editor_;
+    edited_ = name;
+    const int row = files_->row_of(name);
+    if (row < 0) {
+        return;
+    }
+    scrollTo(files_->index(row, 0));
+    editor_ = new NameBox(name, selected, viewport());
+    place_editor();
+}
+
+/// Keeps the box over its file, wherever that moves to.
+void List::place_editor() {
+    if ((!editor_) || editor_->has_left()) {
+        return;
+    }
+    const int row = files_->row_of(edited_);
+    if (row < 0) {
+        // The file has gone.
+        delete editor_;
+        return;
+    }
+    QRect area = visualRect(files_->index(row, 0));
+    area.setLeft(area.left() + ICON + 5);
+    area.setWidth(qMax(area.width(), width_of_name(row) + 40));
+    const int height = editor_->sizeHint().height();
+    area.setTop(area.center().y() - (height / 2));
+    area.setHeight(height);
+    editor_->setGeometry(area);
+    if (editor_->isHidden()) {
+        editor_->show();
+        editor_->setFocus();
+    }
+}
+
+void List::scrollContentsBy(int x, int y) {
+    QTreeView::scrollContentsBy(x, y);
+    place_editor();
 }
 
 void List::keyboardSearch(const QString &text) {

@@ -106,6 +106,40 @@ new.folder = New folder
 new.text-file = New text file.txt
 
 toolbar.tip = {name} ({shortcut})
+problem.with = {name}: {reason}
+problem.others = {reason} (and {count} more problems)
+problem.into-itself = a folder cannot be put inside itself
+problem.special = it is not an ordinary file
+problem.holds-drive = another drive is connected there
+problem.no-wastebasket = this drive has no wastebasket
+
+conflict.taken = There is already something called “{name}” in this folder.
+conflict.new = New: {details}
+conflict.existing = Already there: {details}
+conflict.for-all = Do the same for all the others
+button.replace = Replace
+button.keep-both = Keep both
+button.skip = Skip
+button.cancel = Cancel
+button.yes = Yes
+button.no = No
+
+progress.copying = Copying
+progress.moving = Moving
+progress.deleting = Deleting
+progress.undoing = Undoing
+
+properties.name = Name
+properties.folder = Folder
+properties.type = Type
+properties.size = Size
+properties.counting = Counting…
+properties.contents = {size} in {count} items
+properties.modified = Date modified
+properties.allowed = Permissions
+properties.owner = Owner
+properties.link = Leads to
+
 confirm.title = Aptus Explorer
 confirm.delete-one = Permanently delete “{name}”?
 confirm.delete-many = Permanently delete these {count} items?

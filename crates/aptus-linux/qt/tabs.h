@@ -1,6 +1,7 @@
 // The row, or rows, of tabs.
 #pragma once
 
+#include <QBasicTimer>
 #include <QLineEdit>
 #include <QPointer>
 #include <QWidget>
@@ -31,6 +32,11 @@ class Tabs : public QWidget {
     void mouseDoubleClickEvent(QMouseEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
     void leaveEvent(QEvent *event) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dragMoveEvent(QDragMoveEvent *event) override;
+    void dragLeaveEvent(QDragLeaveEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
+    void timerEvent(QTimerEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     bool event(QEvent *event) override;
     bool eventFilter(QObject *object, QEvent *event) override;
@@ -65,6 +71,9 @@ class Tabs : public QWidget {
     bool is_dragging_ = false;
     bool pressed_close_ = false;
     QPointer<QLineEdit> editor_;
+    /// Goes to a tab that files are held over.
+    QBasicTimer hold_;
+    int held_ = -1;
 };
 
 } // namespace aptus

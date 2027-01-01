@@ -7,6 +7,7 @@
 
 use aptus_core::file_list::{Entry, FileList};
 use aptus_core::location::Location;
+use aptus_core::operation::Effect;
 use aptus_core::{linux_path, tab_rows};
 use std::rc::Rc;
 
@@ -125,6 +126,16 @@ pub mod ffi {
         /// row, or -1.
         fn find(self: &ListData, text: &str, start: i32) -> i32;
 
+        /// The selected files as a list of addresses, for dragging them.
+        fn dragged_files() -> String;
+        /// Files are being dragged over the window.
+        fn on_drag(uris: &str);
+        /// What dropping them would do: 0 for nothing, 1 to copy, 2 to move.
+        /// The folder is a place in the tree, or else the one in a tab, or
+        /// else that in a row of the list, or else the current one.
+        fn drop_action(place: &str, tab: i32, row: i32, control: bool, shift: bool) -> i32;
+        fn on_drop(place: &str, tab: i32, row: i32, action: i32);
+
         /// Text for a control, by its key in the language file.
         fn text(key: &str) -> String;
         fn arrange_tabs(widths: &[i32], available: i32) -> Vec<TabPlace>;
@@ -159,6 +170,12 @@ pub mod ffi {
         fn on_address_tab(text: &str);
         fn on_address_left();
         fn on_edited(text: &str);
+        /// A new name was typed for a file.  `has_left` is whether the box has
+        /// already gone.
+        fn on_name(text: &str, has_left: bool);
+        fn on_answer(number: i32, button: i32, is_for_all: bool);
+        fn on_cancel(number: i32);
+        fn on_clipboard();
     }
 
     unsafe extern "C++" {
@@ -173,7 +190,9 @@ pub mod ffi {
         fn show_window();
         /// Runs until the window is closed.
         fn run();
+        /// Closes the window.  `on_closing` then decides when to stop.
         fn quit();
+        fn stop();
         /// Has `on_wake` called on the main thread.  Any thread may use this.
         fn wake();
         /// Has `on_timer` called once, after a time.  Only the last call counts.
@@ -198,6 +217,8 @@ pub mod ffi {
         fn list_state() -> ListState;
         fn select_rows(rows: &[i32]);
         fn focus_list();
+        /// Shows some rows faintly, because those files have been cut.
+        fn show_cut(rows: &[i32]);
         fn show_status(text: &str, is_warning: bool);
 
         // ----- Asking the user -----
@@ -207,7 +228,42 @@ pub mod ffi {
         /// Lets the user edit the title of a tab.  The result arrives in
         /// `on_edited`.
         fn edit_tab(index: i32, text: &str);
-        fn show_report(title: &str, text: &str);
+        /// Lets the user edit the name of a folder in the tree, or of a file
+        /// in the list if `tree_place` is empty.  The first letters are
+        /// selected.  The result arrives in `on_name`.
+        fn edit_name(tree_place: &str, name: &str, selected: i32);
+        /// Takes away the box for a new name.
+        fn end_editing();
+        /// Shows text in a window, with two columns if it has tabs.
+        fn show_report(number: i32, title: &str, text: &str);
+        /// Replaces the text.  Returns whether the window is still open.
+        fn update_report(number: i32, text: &str) -> bool;
+        /// Asks a question.  The result arrives in `on_answer`.  The last
+        /// button is also for closing the window.  `for_all` is the name of a
+        /// box to tick, if there is to be one.
+        fn ask(number: i32, title: &str, text: &str, buttons: &[String], for_all: &str);
+        fn show_progress(number: i32, title: &str, name: &str, permille: i32);
+        fn hide_progress(number: i32);
+
+        // ----- The clipboard -----
+
+        /// Puts files on the clipboard in each of the usual forms.
+        fn copy_files(uris: &str, desktop_text: &str, plain_text: &str, is_cut: bool);
+        fn copy_text(text: &str);
+        fn clear_clipboard();
+        fn clipboard_has_files() -> bool;
+        /// The files on the clipboard, in one of the forms that
+        /// `linux_files::read_files` knows.
+        fn clipboard_files() -> String;
+
+        // ----- Information, which any thread can ask for -----
+
+        /// The time now, such as `2026-04-20T17:00:00`.
+        fn local_time() -> String;
+        /// A time in seconds since 1970, in the form for the list.
+        fn time_text(seconds: i64) -> String;
+        /// What the desktop calls a type of file.
+        fn type_name(name: &str) -> String;
 
         // ----- For the self-test -----
 
@@ -379,6 +435,50 @@ fn on_address_tab(text: &str) {
 
 fn on_address_left() {
     app::handle(Event::AddressLeft);
+}
+
+fn dragged_files() -> String {
+    app::ask(|app| app.dragged_files()).unwrap_or_default()
+}
+
+fn on_drag(uris: &str) {
+    app::handle(Event::Drag(uris.to_string()));
+}
+
+fn drop_action(place: &str, tab: i32, row: i32, control: bool, shift: bool) -> i32 {
+    let effect = app::ask(|app| {
+        let folder = app.drop_folder(place, tab, row)?;
+        app.drag_effect(&folder, control, shift)
+    });
+    match effect.flatten() {
+        None => 0,
+        Some(Effect::Copy) => 1,
+        Some(Effect::Move) => 2,
+    }
+}
+
+fn on_drop(place: &str, tab: i32, row: i32, action: i32) {
+    let effect = if action == 2 { Effect::Move } else { Effect::Copy };
+    if let Some(folder) = app::ask(|app| app.drop_folder(place, tab, row)).flatten() {
+        app::handle(Event::Drop { folder, effect });
+    }
+}
+
+fn on_name(text: &str, has_left: bool) {
+    app::handle(Event::NameEntered { name: text.to_string(), has_left });
+}
+
+fn on_answer(number: i32, button: i32, is_for_all: bool) {
+    let button = button as usize;
+    app::handle(Event::Answered { number, button, is_for_all });
+}
+
+fn on_cancel(number: i32) {
+    app::handle(Event::CancelOperation(number));
+}
+
+fn on_clipboard() {
+    app::handle(Event::ClipboardChanged);
 }
 
 fn on_edited(text: &str) {
