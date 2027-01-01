@@ -1,0 +1,8 @@
+# Git for Windows normally changes line endings.  The scripts run inside Linux
+# containers even when building on Windows, and would fail with Windows' ones.
+* text=auto eol=lf
+
+# These must never be changed.
+*.ico binary
+*.png binary
+*.ttf binary

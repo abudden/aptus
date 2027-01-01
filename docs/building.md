@@ -1,6 +1,6 @@
 # Building and testing
 
-You need Git, bash, Docker and Docker Compose.  Everything else is downloaded into containers.
+You need Git, bash, Docker and Docker Compose.  Everything else is downloaded into containers.  To build on Windows, see [below](#building-on-windows).
 
 | Command | What it does |
 | --- | --- |
@@ -11,6 +11,57 @@ You need Git, bash, Docker and Docker Compose.  Everything else is downloaded in
 The first run takes several minutes, because it downloads the Rust image.  Later runs reuse the downloads and compiled code in the `target` folder, which can be deleted at any time.
 
 To use a different Rust image, such as one from a local mirror, set `RUST_IMAGE` before running a script.
+
+## Building on Windows
+
+There are two ways.  The first needs the fewest programs and gives the same result as on Linux.  The second compiles faster, and is better for changing the code.
+
+### With Docker
+
+1. Install [Git for Windows](https://git-scm.com/download/win) and [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/), and start Docker Desktop.  Leave it set to Linux containers, which is usual.
+2. In PowerShell or a command prompt, go to the folder that will hold the source code, and run:
+
+   ```powershell
+   git clone https://github.com/abudden/aptus.git
+   cd aptus
+   docker compose run --rm --build build
+   ```
+
+The result is `dist\aptus.exe`.  Close Aptus first if it is running from there, because Windows does not allow a running program to be replaced.
+
+The other commands are `docker compose run --rm --build test` and `docker compose run --rm --build ui-test`.  They do the same as the scripts above, which also work in Git Bash.
+
+Docker reads Windows folders slowly.  If you build often, clone the repository inside [WSL](https://learn.microsoft.com/windows/wsl/install) instead of on a Windows drive, turn on WSL integration in Docker Desktop's settings, and use the scripts there.
+
+If a script fails with a message containing `\r`, the folder was cloned before the repository asked Git for Linux line endings.  The simplest cure is to clone it again.
+
+### With Rust installed
+
+1. Install Microsoft's C++ build tools, which include the linker and the Windows SDK, and then Rust:
+
+   ```powershell
+   winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+   winget install Rustlang.Rustup
+   ```
+
+2. Open a new window, so that `cargo` can be found.  In the folder of the repository, run:
+
+   ```powershell
+   cargo build --release --locked --package aptus-win
+   ```
+
+The result is `target\release\aptus.exe`.  Without `--release` it compiles faster but runs more slowly, and goes to `target\debug`.
+
+To run the tests:
+
+```powershell
+cargo test --locked --package aptus-core
+target\release\aptus.exe --self-test
+```
+
+The self-test opens a window for a few seconds.  Close Aptus before running it.  The results are in `aptus-log.txt`, next to the program.
+
+A program built in this way uses Microsoft's compiler tools, while the scripts use MinGW.  It behaves the same, but needs the Visual C++ runtime, which most PCs already have.  To share a copy with others, use the one made with Docker.
 
 ## What the tests cover
 
