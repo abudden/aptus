@@ -5,6 +5,7 @@ use aptus_core::command::Command;
 use aptus_core::i18n::Text;
 use aptus_core::location::Location;
 use aptus_core::menu::{Action, Context, Handler, MenuItem};
+use aptus_core::nodus_draw;
 use aptus_core::programs::{self, Lookup, Program, Search};
 use aptus_core::settings::{self, Problem, Settings};
 use std::cell::{Cell, RefCell};
@@ -55,10 +56,15 @@ pub struct External {
     pub recorded: RefCell<Option<Vec<Launch>>>,
 }
 
+/// How many programs the "Open with" menu lists.
+const MOST_HANDLERS: usize = 12;
+
 /// The programs that can open one type of file.
 #[derive(Clone, Debug, Default)]
 pub struct Handlers {
     pub usual: Option<String>,
+    /// The path of the usual program, if it has one.
+    usual_path: Option<String>,
     pub all: Vec<Handler>,
     /// The icons of `all`, by identifier, and that of the usual one.
     icons: HashMap<String, i32>,
@@ -286,7 +292,8 @@ pub fn handlers_for(extension: &str) -> Handlers {
             let path = query(ASSOCSTR_EXECUTABLE).filter(|_| usual.is_some())?;
             shell::own_icon(&path)
         });
-        Handlers { usual, all, icons, usual_icon }
+        let usual_path = query(ASSOCSTR_EXECUTABLE).filter(|_| is_real);
+        Handlers { usual, usual_path, all, icons, usual_icon }
     }
 }
 
@@ -320,7 +327,8 @@ unsafe fn icon_of_handler(handler: &IAssocHandler, id: &str) -> Option<i32> {
 
 /// Windows' own list of the programs recommended for a type of file.
 pub unsafe fn each_handler(extension: &str) -> Vec<IAssocHandler> {
-    const MOST: usize = 12;
+    // Nodus Draw has to be found even if many others can open pictures.
+    const MOST: usize = 50;
     let name = wide(extension);
     let Ok(list) = SHAssocEnumHandlers(pointer(&name), ASSOC_FILTER_RECOMMENDED) else {
         return Vec::new();
@@ -540,7 +548,33 @@ impl App {
 
     /// The icon of a program in the "Open with" menu.
     pub fn handler_icon(&self, id: &str) -> Option<i32> {
-        self.handlers_of(&self.selected_places()).icons.get(id).copied()
+        // The files may be of several types, all opened by the same program.
+        let items = self.selected_places();
+        let first = items.get(..1)?;
+        self.handlers_of(first).icons.get(id).copied()
+    }
+
+    /// Whether Nodus Draw is the usual program for all of these files, and what
+    /// Windows calls it if it lists it for all of them.
+    fn nodus_draw_for(&self, items: &[(Location, bool)]) -> (bool, Option<String>) {
+        let application = self.external.path_of(Program::NodusDraw);
+        let each: Vec<Handlers> =
+            items.iter().map(|item| self.handlers_of(std::slice::from_ref(item))).collect();
+        let is_usual = |handlers: &Handlers| {
+            let is_same_path = match (&application, &handlers.usual_path) {
+                (Some(ours), Some(usual)) => ours.eq_ignore_ascii_case(usual),
+                _ => false,
+            };
+            is_same_path || handlers.usual.as_deref().is_some_and(nodus_draw::is_named)
+        };
+        let id_in = |handlers: &Handlers| {
+            let found = handlers.all.iter().find(|handler| nodus_draw::is_named(&handler.name));
+            found.map(|handler| handler.id.clone())
+        };
+        let id = each.first().and_then(id_in).filter(|id| {
+            each.iter().all(|handlers| handlers.all.iter().any(|handler| handler.id == *id))
+        });
+        ((!each.is_empty()) && each.iter().all(is_usual), id)
     }
 
     /// Shows the right-click menu for some items, or for the empty space.
@@ -556,12 +590,16 @@ impl App {
         let items = self.selected_places();
         let handlers = self.handlers_of(&items);
         let left = self.external.left.borrow().clone();
+        let (nodus_is_usual, nodus_handler) = self.nodus_draw_for(&items);
         Context {
             translations: &self.translations,
             settings: &self.external.settings.borrow(),
             items: &items,
-            handlers: &handlers.all,
+            // More would make the menu too long.
+            handlers: &handlers.all[..handlers.all.len().min(MOST_HANDLERS)],
             usual_handler: handlers.usual.as_deref().filter(|_| items.len() == 1),
+            nodus_is_usual,
+            nodus_handler: nodus_handler.as_deref(),
             left: left.as_ref(),
             is_available: &|program| self.external.is_available(program),
             is_on_phone: self.is_on_phone(),
@@ -680,6 +718,7 @@ impl App {
                 let arguments = [text(&["--"]), selected].concat();
                 Launch { arguments, folder, ..launch }
             }
+            Command::OpenWithNodusDraw => Launch { arguments: selected, folder, ..launch },
             Command::SelectLeft => {
                 if let Some((left, _)) = self.selected_places().first() {
                     self.external.left.replace(Some(left.clone()));

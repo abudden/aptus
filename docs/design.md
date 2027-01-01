@@ -158,11 +158,12 @@ These were proposed in the requirements review and stand unless the owner object
 
 **Chosen:** each right-click menu is a list of item names.  The usual menus are written in the same form as those in `aptus.toml`, so customising is editing a list, and the usual lists can be copied from the example file.
 
-**Alternative:** settings that hide or add single items need less typing for small changes, but cannot change the order, and it is harder to tell what the result will be.  The cost of whole lists is that items added to Aptus later do not appear in a customised menu.
+**Alternative:** settings that hide or add single items need less typing for small changes, but cannot change the order, and it is harder to tell what the result will be.  The cost of whole lists is that items added to Aptus later would not appear in a customised menu.  So `version` in `[menus]` says which items existed when the lists were made, and newer ones are added when the file is read (`NEWCOMERS` in `menu`).  Once the Options window has written a menu, the version is current, and an item that the user has removed stays away.
 
 ### Other programs
 
 - Vim is often installed in an unusual folder, so it is also found through whatever it has registered: its "Edit with Vim" extension, its entry in "Open with", a command on the menu of all files, or being the program that opens text files.
+- Nodus Draw can be a desktop application or a web application.  The desktop one is found like other programs, and is given any file that it supports (`nodus_draw` in the core has the list, from its source code).  A web application has no fixed place, and its browser only accepts the types in its manifest, so Aptus looks for its name among the programs that Windows lists for the file, and has Windows start it.  The desktop one is preferred if both are installed, as it supports more types.  Either one is recognised as the usual program by its name.
 - Windows sends a message when a type of file is given to another program.  Aptus then forgets the icons, type names and "Open with" lists that it has collected, and asks again.
 - Programs are found by reading the registry and looking in the usual folders, on a background thread after starting and whenever `aptus.toml` changes.  Menus only use the results.  The rules are in the core (`programs`), and are tested against imaginary computers.
 - The programs that open each type of file are looked up when a folder containing that type is first shown.  If a menu is opened sooner, it just says "Open".
@@ -191,7 +192,7 @@ These were proposed in the requirements review and stand unless the owner object
 **What follows:**
 
 - `aptus.toml` belongs to the user, who may have arranged it and added comments.  So only the differences between the draft and the settings as they were are applied to its text, by the `toml_edit` library (`settings_edit` in the core).
-- A menu that has its usual items is not written down, so that it gains any that a later version adds.
+- A menu that has its usual items is not written down, so that it gains any that a later version adds.  One that the user has arranged gains them too: see [Menus as lists of names](#menus-as-lists-of-names).
 - Windows cannot draw the names of tick boxes in dark mode, so Aptus draws those.
 - "Browse" shows Windows' own window for choosing a file, which loads other vendors' extensions.  It therefore runs in a process of its own, like the other parts that do so.
 

@@ -513,7 +513,7 @@ const CHECKS: &[Check] = &[
         act: |app, folder| {
             let settings = format!(
                 "[programs]\n7-zip = '{0}'\nbeyond-compare = '{0}'\ncygwin = '{0}'\n\
-                 [menus]\nfile = ['mine', 'compare-to-left', '7-zip', 'cygwin-here', 'open', 'two']\n\
+                 [menus]\nversion = 2\nfile = ['mine', 'compare-to-left', '7-zip', 'cygwin-here', 'open', 'two']\n\
                  [commands.mine]\nname = 'Mine'\nprogram = 'mine.exe'\narguments = ['{{path}}']\n\
                  [commands.two]\nname = 'Two'\nprogram = 'cmd.exe'\n\
                  arguments = ['/c', 'two', '{{path}}']\nfiles = ['FILE2*']",

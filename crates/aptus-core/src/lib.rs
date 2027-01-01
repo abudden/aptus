@@ -14,6 +14,7 @@ pub mod i18n;
 pub mod listings;
 pub mod location;
 pub mod menu;
+pub mod nodus_draw;
 pub mod operation;
 pub mod pattern;
 pub mod phone;

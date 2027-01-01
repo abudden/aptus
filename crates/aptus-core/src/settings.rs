@@ -36,6 +36,9 @@ pub struct Menus {
     pub file: Option<Vec<String>>,
     pub folder: Option<Vec<String>>,
     pub background: Option<Vec<String>>,
+    /// Which version of the usual items the lists were made from.  Aptus adds
+    /// any newer items to them, once.  `None` means the first version.
+    pub version: Option<u32>,
 }
 
 /// What runs the commands typed in the address box.
@@ -134,12 +137,13 @@ impl Settings {
     /// Reads the file.  A mistake in one place does not affect the rest,
     /// unless the file as a whole cannot be understood.
     pub fn from_text(text: &str) -> (Settings, Vec<Problem>) {
-        let settings: Settings = match toml::from_str(text) {
+        let mut settings: Settings = match toml::from_str(text) {
             Ok(settings) => settings,
             Err(error) => {
                 return (Settings::default(), vec![Problem::Unreadable(error.to_string())]);
             }
         };
+        settings.add_newcomers();
         let programs = settings.programs.keys().filter(|id| Program::from_id(id).is_none());
         let mut problems: Vec<Problem> = programs.cloned().map(Problem::UnknownProgram).collect();
         for kind in MenuKind::ALL {
@@ -150,6 +154,32 @@ impl Settings {
         }
         problems.extend(settings.shell.problem());
         (settings, problems)
+    }
+
+    /// Whether the lists in the file lack items that are in the usual ones.
+    pub fn has_old_menus(&self) -> bool {
+        self.menus.version.unwrap_or(1) < menu::MENUS_VERSION
+    }
+
+    /// Adds items that did not exist when the user arranged the menus.  The
+    /// file only changes when the user next changes a menu in the Options
+    /// window, and then says which version it has, so that an item that the
+    /// user removes does not come back.
+    fn add_newcomers(&mut self) {
+        let version = self.menus.version.unwrap_or(1);
+        for newcomer in menu::NEWCOMERS.iter().filter(|newcomer| newcomer.version > version) {
+            let Some(mut items) = self.chosen_items(newcomer.kind).cloned() else {
+                continue;
+            };
+            if items.iter().any(|item| item == newcomer.item) {
+                continue;
+            }
+            let position_of = |wanted: &&str| items.iter().position(|item| item == wanted);
+            let before = newcomer.after.iter().find_map(position_of);
+            let position = before.map_or(0, |position| position + 1);
+            items.insert(position, newcomer.item.to_string());
+            self.set_menu_items(newcomer.kind, items);
+        }
     }
 
     /// The items of a menu, as they are named in the file.
@@ -191,7 +221,7 @@ impl Settings {
             let list = format!("{}\n# ]", list.trim_end_matches(", \"-\",\n"));
             text = text.replace(&format!("<{}>", kind.id()), &list);
         }
-        text
+        text.replace("<version>", &menu::MENUS_VERSION.to_string())
     }
 }
 
@@ -342,6 +372,7 @@ mod tests {
             [programs]
             vim = 'D:\vim\gvim.exe'
             [menus]
+            version = 2
             file = ["open", "-", "print-it"]
             [commands.print-it]
             name = "Print it"
@@ -357,6 +388,21 @@ mod tests {
             settings.commands["print-it"].arguments_for(r"C:\a", &paths),
             [r"/in=C:\a\{folder}", r"C:\a\{folder}", r"C:\a\b", r"C:\a"]
         );
+    }
+
+    #[test]
+    fn menus_gain_new_items_once() {
+        let items = |text: &str| Settings::from_text(text).0.menu_items(MenuKind::File);
+        let new = "open-with-nodus-draw";
+        assert_eq!(
+            items("menus.file = ['open', 'edit-with-vim', '-', 'cut']"),
+            ["open", "edit-with-vim", new, "-", "cut"]
+        );
+        assert_eq!(items("menus.file = ['cut', 'open']"), ["cut", "open", new]);
+        assert_eq!(items("menus.file = ['cut']"), [new, "cut"]);
+        assert_eq!(items(&format!("menus.file = ['{new}', 'open']")), [new, "open"]);
+        // This one was arranged when the item existed, so it is not wanted.
+        assert_eq!(items("menus.file = ['open']\nmenus.version = 2"), ["open"]);
     }
 
     #[test]
@@ -376,8 +422,9 @@ mod tests {
 
     #[test]
     fn mistakes_are_reported() {
-        let (settings, problems) =
-            Settings::from_text("[programs]\nemacs = 'x'\n[menus]\nfile = ['open', 'opne']");
+        let (settings, problems) = Settings::from_text(
+            "[programs]\nemacs = 'x'\n[menus]\nversion = 2\nfile = ['open', 'opne']",
+        );
         let expected = [
             Problem::UnknownProgram("emacs".to_string()),
             Problem::UnknownItem("opne".to_string()),

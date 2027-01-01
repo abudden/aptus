@@ -73,6 +73,7 @@ define_commands! {
     ShowMoreOptions => "show-more-options", ["Shift+F10"];
     ChooseProgram => "choose-program", [];
     EditWithVim => "edit-with-vim", [];
+    OpenWithNodusDraw => "open-with-nodus-draw", [];
     SelectLeft => "select-left", [];
     CompareToLeft => "compare-to-left", [];
     CompareSelected => "compare-selected", [];
@@ -118,6 +119,7 @@ impl Command {
     pub fn program(self) -> Option<Program> {
         match self {
             Command::EditWithVim => Some(Program::Vim),
+            Command::OpenWithNodusDraw => Some(Program::NodusDraw),
             Command::SelectLeft | Command::CompareToLeft | Command::CompareSelected => {
                 Some(Program::BeyondCompare)
             }

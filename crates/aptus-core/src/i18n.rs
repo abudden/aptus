@@ -148,6 +148,7 @@ define_text! {
     ArchiveAdd => "archive.add",
     ArchiveAddTo => "archive.add-to",
     ProgramVim => "program.vim",
+    ProgramNodusDraw => "program.nodus-draw",
     ProgramSevenZip => "program.seven-zip",
     ProgramBeyondCompare => "program.beyond-compare",
     ProgramCmder => "program.cmder",
