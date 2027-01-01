@@ -27,5 +27,6 @@ pub mod store;
 pub mod tab_rows;
 pub mod timing;
 pub mod tree;
+pub mod version;
 pub mod windows_menu;
 pub mod windows_path;

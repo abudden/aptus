@@ -186,6 +186,12 @@ These were proposed in the requirements review and stand unless the owner object
 
 **Chosen:** a folder with a directory tree that forms a letter A.  It is teal because Explorer's is yellow.  `icon/aptus.svg` is the original, and `icon/aptus.ico` holds it at the sizes that Windows uses.
 
+### Version numbers
+
+**Chosen:** the build script of the front end asks Git for the version, so that it is always right without anyone maintaining it, and every copy can be traced to its source code.  Cargo runs it again after a commit, a new tag or a change to the code.
+
+**Alternative:** a shell script whose result is passed to the build.  That would need bash when building on Windows without Docker, and another way for the container to receive it.
+
 ### The Options window
 
 **Chosen:** one window with a list of pages, made of ordinary Windows controls so that the keyboard and screen readers work as usual.  It changes a draft, which takes effect only with OK.  The main window waits meanwhile, so that nothing changes behind the draft.
