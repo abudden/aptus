@@ -1,6 +1,6 @@
 # Design
 
-Status: Rust is agreed with the owner.  The other choices here are the working design, and the M0 prototype tests the riskiest of them.  No application code has been written yet.
+Status: Rust is agreed with the owner, and the [M0 prototype](prototype.md) has confirmed native controls and the helper process on Windows.  The other choices here are the working design.
 
 ## 1. Language and UI toolkit
 
@@ -23,9 +23,11 @@ If the prototype misses the speed targets or either limitation proves unworkable
 ## 2. Structure
 
 - **`aptus-core`**: tabs, history, locking, tree state, sorting, grouping, path completion, menu definitions, configuration and translations.  It has no Windows code, so its tests run on Linux.
-- **`aptus-platform`**: interfaces for listing and watching folders, icons, file operations and launching programs, with a Windows implementation and a fake one for tests.  The fake can simulate slow, failing and vanishing drives.
+- **`aptus-platform`** (from M1): interfaces for listing and watching folders, icons, file operations and launching programs, with a Windows implementation and a fake one for tests.  The fake can simulate slow, failing and vanishing drives.
 - **`aptus-win`**: the windows, controls and menus.  It contains as little logic as possible.
 - **Helper mode**: the same executable started with a hidden option, so there is still only one file to copy.  Third-party shell extensions are loaded only here.
+
+Aptus and its helper exchange single lines of text through the helper's standard input and output.  Named pipes and COM were the alternatives, but plain pipes need no names or registration, and close by themselves if either side ends, so a failure is noticed immediately.  The helper ends itself on any fault, and is replaced if it takes more than 10 seconds to show a menu.
 
 ## 3. Locations
 
@@ -40,6 +42,8 @@ If the prototype misses the speed targets or either limitation proves unworkable
 - A disconnected phone behaves like an unavailable network drive: the tab waits for it.
 - Opening a file on a phone first copies it to a temporary folder.  Edits to that copy are not sent back, and Aptus must say so.
 - Commands that need a real path (terminals, Vim, 7-Zip, Beyond Compare, Copy as path) are omitted on phones.
+
+- File system paths are converted to the standard Windows form (`H:\folder`) as soon as they are typed or given on the command line, because some Windows functions refuse other spellings.  This refines the address bar behaviour in section 6: `/` is accepted, but the path is shown with `\` once the folder opens.
 
 ## 4. Directory tree state
 
@@ -113,12 +117,26 @@ These were proposed in the requirements review and stand unless the owner object
 
 ## 8. Building and testing
 
-- `docker compose` will cross-compile the Windows executable on Ubuntu Server, using the MinGW ("GNU") target, which needs no Microsoft SDK download.  The alternative, the MSVC target, is closer to Microsoft's own tools and remains available if a problem appears.
-- A throw-away Rust program with a 100,000-row native list has been cross-compiled from Linux to a 265 KB executable.  It has not been run, and the Docker build has not been written yet.
-- Core tests run on Linux.  Real shell extensions, phones, Bluetooth and network behaviour need a short checklist run on a Windows PC for each milestone.
+- `docker compose` cross-compiles the Windows executable, using the MinGW ("GNU") target, which needs no Microsoft SDK download.  The alternative, the MSVC target, is closer to Microsoft's own tools and remains available if a problem appears.  See [building.md](building.md).
+- Core tests run on Linux, and a basic UI test runs under Wine.  Real shell extensions, phones, Bluetooth and network behaviour need a short checklist run on a Windows PC for each milestone.
 - The executable is unsigned, so Windows SmartScreen may warn when it is first run after being downloaded.
 
-## 9. Milestones
+## 9. Main window layout
+
+**Chosen by the owner:** the classic layout.  From top to bottom:
+
+1. The ordinary Windows title bar.
+2. A menu bar: File, Edit, View, Favourites, Tools and Help.
+3. A toolbar with Back, Forward and Up, labelled New Folder and New Text File buttons, the address bar and the filter box.
+4. The tabs, each showing its drive letter, and a pin if locked.
+5. The directory tree, with pinned folders in a separate area at the top, and the file list.  In a split tab, each side has its own tree, list and path heading, and the active side is highlighted.
+6. The status bar.
+
+**Alternative:** a compact layout with the tabs in the title bar and the menus behind a single button.  It leaves room for about two more rows of files, but Aptus would have to draw its own title bar.
+
+**What follows:** Windows has no documented way to make a menu bar dark, so Aptus will draw the menu bar itself, as it already does for its right-click menu.  That also lets it use the bundled font.
+
+## 10. Milestones
 
 Each is one or more pull requests, linked to an issue.
 
@@ -131,4 +149,4 @@ Each is one or more pull requests, linked to an issue.
 | **M4 Refinement** | Split view, locked and renamed tabs, Favourites, pinned folders, large icons, grouping, path completion, address bar commands, dark mode, then phone browsing, overlays and the filter box | All the requirements are met |
 | **M5 Linux** | Choose a toolkit and build the front end on the existing core | To be decided |
 
-Mocked-up screenshots of the main window accompany M0, with options for the owner to choose from before M1 begins.
+M0 is complete.

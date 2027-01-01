@@ -1,0 +1,122 @@
+//! User-visible text.
+//!
+//! Every string shown to the user is looked up here by a [`Text`] identifier.
+//! The wording lives in `locales/*.lang`, one `key = text` pair per line, so
+//! that a translation is a new file rather than a code change.
+
+use std::collections::HashMap;
+
+/// The UK English text built into the program.
+const EN_GB: &str = include_str!("../locales/en-GB.lang");
+
+/// Defines the identifiers together with their keys in the language files, so
+/// that the two lists cannot drift apart.
+macro_rules! define_text {
+    ($($name:ident => $key:literal,)*) => {
+        /// Identifies one piece of user-visible text.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Text { $($name,)* }
+
+        impl Text {
+            /// Every identifier, used to check that translations are complete.
+            pub const ALL: &'static [Text] = &[$(Text::$name,)*];
+
+            /// The key used in the language files.
+            pub fn key(self) -> &'static str {
+                match self { $(Text::$name => $key,)* }
+            }
+        }
+    };
+}
+
+define_text! {
+    WindowTitle => "window.title",
+    ColumnName => "column.name",
+    ColumnModified => "column.modified",
+    ColumnType => "column.type",
+    ColumnSize => "column.size",
+    ButtonTestList => "button.test-list",
+    ButtonGroup => "button.group",
+    ButtonDark => "button.dark",
+    ButtonMeasure => "button.measure",
+    ButtonCrash => "button.crash",
+    ButtonHang => "button.hang",
+    MenuOpen => "menu.open",
+    MenuCopyPath => "menu.copy-path",
+    MenuMore => "menu.more",
+    GroupFolders => "group.folders",
+    GroupPlain => "group.plain",
+    GroupExtension => "group.extension",
+    DiagnosisFinished => "diagnosis.finished",
+    StatusItems => "status.items",
+    StatusLoading => "status.loading",
+    StatusUnavailable => "status.unavailable",
+    StatusMeasuring => "status.measuring",
+    StatusMeasured => "status.measured",
+    StatusMeasureFailed => "status.measure-failed",
+    HelperStarting => "helper.starting",
+    HelperReady => "helper.ready",
+    HelperBusy => "helper.busy",
+    HelperRestarted => "helper.restarted",
+    HelperProblem => "helper.problem",
+    HelperStopped => "helper.stopped",
+}
+
+/// A loaded set of translations.
+pub struct Translations {
+    entries: HashMap<&'static str, &'static str>,
+}
+
+impl Translations {
+    /// Loads the built-in UK English text.
+    pub fn uk_english() -> Translations {
+        Translations { entries: parse(EN_GB) }
+    }
+
+    /// Returns the text, or its key if missing, so that gaps are visible
+    /// rather than fatal.
+    pub fn get(&self, text: Text) -> &'static str {
+        self.entries.get(text.key()).copied().unwrap_or(text.key())
+    }
+
+    /// Returns the text with each `{name}` placeholder replaced by its value.
+    pub fn format(&self, text: Text, values: &[(&str, &str)]) -> String {
+        let mut result = self.get(text).to_string();
+        for (name, value) in values {
+            result = result.replace(&format!("{{{name}}}"), value);
+        }
+        result
+    }
+}
+
+/// Parses a language file.  Blank lines and lines starting with `#` are
+/// comments.
+fn parse(source: &'static str) -> HashMap<&'static str, &'static str> {
+    source
+        .lines()
+        .map(str::trim)
+        .filter(|line| (!line.is_empty()) && (!line.starts_with('#')))
+        .filter_map(|line| line.split_once('='))
+        .map(|(key, text)| (key.trim(), text.trim()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uk_english_is_complete_and_has_nothing_unused() {
+        let translations = Translations::uk_english();
+        for text in Text::ALL {
+            assert!(translations.entries.contains_key(text.key()), "missing {}", text.key());
+        }
+        assert_eq!(translations.entries.len(), Text::ALL.len());
+    }
+
+    #[test]
+    fn placeholders_are_replaced() {
+        let text = Translations::uk_english().format(Text::StatusItems, &[("count", "1,234")]);
+        assert_eq!(text, "1,234 items");
+    }
+}

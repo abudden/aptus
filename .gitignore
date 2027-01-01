@@ -3,3 +3,6 @@
 
 # Rust build output.
 /target/
+
+# The finished program.
+/dist/

@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/aptus-core", "crates/aptus-win"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+# The executable is copied around by hand and must start quickly, so favour a
+# small, fully optimised file over compile time.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
