@@ -28,6 +28,16 @@ pub enum Place {
     /// Any command added to the right-click menu of all files that starts this
     /// program.
     Verb(&'static str),
+    /// Any command added to the right-click menus of folders that starts this
+    /// program.
+    FolderVerb(&'static str),
+    /// A shortcut to this program in the Start menu, on the desktop or on the
+    /// taskbar.  The name of the shortcut must contain that of the program.
+    Shortcut(&'static str),
+    /// Inside one of the folders at the top of the system's drive, or of the
+    /// folders in those, directly or in a folder of this name.  People unpack
+    /// programs without an installer in places like `C:\tools\consoles`.
+    Unpacked { folder: &'static str, name: &'static str },
     /// The program that opens a type of file, if it is this one.
     Opens { extension: &'static str, name: &'static str },
 }
@@ -42,6 +52,12 @@ pub trait Lookup {
     /// The commands that programs have added to the right-click menu of all
     /// files.
     fn verbs(&self) -> Vec<String>;
+    /// The same for the menus of folders and of their empty space.
+    fn folder_verbs(&self) -> Vec<String>;
+    /// Where shortcuts lead whose names contain this, in lower case.
+    fn shortcuts(&self, part: &str) -> Vec<String>;
+    /// The paths of the folders directly inside a folder.
+    fn folders(&self, path: &str) -> Vec<String>;
     /// The program that opens a type of file, given with its dot.
     fn opener(&self, extension: &str) -> Option<String>;
 }
@@ -132,13 +148,19 @@ define_programs! {
         Search("BCompare.exe"),
     ];
     Cmder => "cmder", ProgramCmder, [
+        // Cmder sets this for programs started from its own window, so it is
+        // usually missing.
         Path(r"%CMDER_ROOT%\Cmder.exe"),
+        // Its option "/REGISTER" adds a command for folders.
+        FolderVerb("Cmder.exe"),
+        Shortcut("Cmder.exe"),
         Path(r"C:\Cmder\Cmder.exe"),
         Path(r"C:\tools\Cmder\Cmder.exe"),
         Path(r"%ProgramFiles%\Cmder\Cmder.exe"),
         Path(r"%USERPROFILE%\Cmder\Cmder.exe"),
         Path(r"%USERPROFILE%\scoop\apps\cmder\current\Cmder.exe"),
         Search("Cmder.exe"),
+        Unpacked { folder: "Cmder", name: "Cmder.exe" },
     ];
     Cygwin => "cygwin", ProgramCygwin, [
         Registry { key: r"SOFTWARE\Cygwin\setup", value: "rootdir", suffix: r"\bin\mintty.exe" },
@@ -295,6 +317,28 @@ pub fn find(program: Program, chosen: Option<&str>, lookup: &dyn Lookup) -> Sear
             let path = lookup.verbs().iter().find_map(|command| program_in(command, name));
             check(r"SOFTWARE\Classes\*\shell".to_string(), path)
         }
+        Place::FolderVerb(name) => {
+            let verbs = lookup.folder_verbs();
+            let path = verbs.iter().find_map(|command| program_in(command, name));
+            check(r"SOFTWARE\Classes\Directory\shell, …\Background\shell".to_string(), path)
+        }
+        Place::Shortcut(name) => {
+            let part = name.rsplit_once('.').map_or(*name, |(stem, _)| stem).to_lowercase();
+            let targets = lookup.shortcuts(&part);
+            let path = targets.into_iter().find(|target| is_named(target, name));
+            check(format!("*{part}*.lnk"), path)
+        }
+        Place::Unpacked { folder, name } => {
+            let drive = lookup.variable("SystemDrive").unwrap_or_else(|| "C:".to_string());
+            let top = lookup.folders(&format!(r"{drive}\"));
+            // Look in every top-level folder before going further.
+            let inside = top.iter().flat_map(|folder| lookup.folders(folder));
+            let mut paths = top.iter().cloned().chain(inside).flat_map(|parent| {
+                [format!(r"{parent}\{name}"), format!(r"{parent}\{folder}\{name}")]
+            });
+            let path = paths.find(|path| lookup.exists(path));
+            check(format!(r"{drive}\*\{folder}\{name}, {drive}\*\*\{folder}\{name}"), path)
+        }
         Place::Opens { extension, name } => {
             let path = lookup.opener(extension).filter(|path| is_named(path, name));
             check(format!("*{extension}"), path)
@@ -319,6 +363,9 @@ mod tests {
         files: Vec<&'static str>,
         verbs: Vec<&'static str>,
         opener: Option<&'static str>,
+        folder_verbs: Vec<&'static str>,
+        shortcuts: Vec<&'static str>,
+        folders: Vec<&'static str>,
     }
 
     impl Lookup for Computer {
@@ -341,6 +388,22 @@ mod tests {
 
         fn verbs(&self) -> Vec<String> {
             self.verbs.iter().map(|command| command.to_string()).collect()
+        }
+
+        fn folder_verbs(&self) -> Vec<String> {
+            self.folder_verbs.iter().map(|command| command.to_string()).collect()
+        }
+
+        fn shortcuts(&self, part: &str) -> Vec<String> {
+            assert_eq!(part, part.to_lowercase());
+            self.shortcuts.iter().map(|target| target.to_string()).collect()
+        }
+
+        fn folders(&self, path: &str) -> Vec<String> {
+            let is_inside = |folder: &&&str| {
+                folder.rsplit_once('\\').is_some_and(|(up, _)| up == path.trim_end_matches('\\'))
+            };
+            self.folders.iter().filter(is_inside).map(|folder| folder.to_string()).collect()
         }
 
         fn opener(&self, _extension: &str) -> Option<String> {
@@ -401,6 +464,40 @@ mod tests {
         }
         let other = Computer { opener: Some(r"C:\notepad.exe"), ..blank() };
         assert_eq!(find(Program::Vim, None, &other).path, None);
+    }
+
+    #[test]
+    fn cmder_is_found_however_aptus_was_started() {
+        const FILE: &str = r"C:\applications\utilities\cmder\Cmder.exe";
+        // Names of files are the same in upper and lower case on Windows, but
+        // not in this imaginary computer.
+        const IN_FOLDER: &str = r"C:\applications\utilities\Cmder\Cmder.exe";
+        let blank = || Computer { files: vec![FILE], ..Computer::default() };
+        let command = r#""C:\applications\utilities\cmder\Cmder.exe" "%V""#;
+        let computers = [
+            Computer {
+                variables: vec![("CMDER_ROOT", r"C:\applications\utilities\cmder")],
+                ..blank()
+            },
+            Computer { folder_verbs: vec!["x.exe", command], ..blank() },
+            Computer { shortcuts: vec![r"C:\Cmder help.txt", FILE], ..blank() },
+        ];
+        for computer in computers {
+            assert_eq!(find(Program::Cmder, None, &computer).path.as_deref(), Some(FILE));
+        }
+        let computer = Computer {
+            folders: vec![r"C:\Windows", r"C:\applications", r"C:\applications\utilities"],
+            files: vec![IN_FOLDER],
+            ..Computer::default()
+        };
+        assert_eq!(find(Program::Cmder, None, &computer).path.as_deref(), Some(IN_FOLDER));
+        let computer = Computer {
+            folders: vec![r"C:\cmder_mini"],
+            files: vec![r"C:\cmder_mini\Cmder.exe"],
+            ..Computer::default()
+        };
+        assert!(find(Program::Cmder, None, &computer).path.is_some());
+        assert_eq!(find(Program::Cmder, None, &blank()).path, None);
     }
 
     #[test]

@@ -112,14 +112,33 @@ impl Lookup for Computer {
     }
 
     fn verbs(&self) -> Vec<String> {
-        let command =
-            |name: String| self.registry(&format!(r"SOFTWARE\Classes\*\shell\{name}\command"), "");
-        subkeys(r"*\shell").into_iter().filter_map(command).collect()
+        commands_of("*")
+    }
+
+    fn folder_verbs(&self) -> Vec<String> {
+        let classes = [r"Directory\Background", "Directory", "Folder"];
+        classes.into_iter().flat_map(commands_of).collect()
+    }
+
+    fn shortcuts(&self, part: &str) -> Vec<String> {
+        crate::shortcut::targets(part)
+    }
+
+    fn folders(&self, path: &str) -> Vec<String> {
+        let entries = std::fs::read_dir(path).into_iter().flatten().flatten();
+        let folders = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+        folders.map(|entry| entry.path().to_string_lossy().into_owned()).collect()
     }
 
     fn opener(&self, extension: &str) -> Option<String> {
         association(extension, ASSOCSTR_EXECUTABLE)
     }
+}
+
+/// The commands on the right-click menu of a type of file or folder.
+fn commands_of(class: &str) -> Vec<String> {
+    let command = |name: String| text_in_classes(&format!(r"{class}\shell\{name}\command"), "");
+    subkeys(&format!(r"{class}\shell")).into_iter().filter_map(command).collect()
 }
 
 /// Asks Windows something about the program that opens a type of file, given
