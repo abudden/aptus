@@ -4,6 +4,7 @@ use aptus_core::command::Command;
 use aptus_core::i18n::Text;
 use aptus_core::location::Location;
 use aptus_core::menu::{Action, MenuItem};
+use aptus_core::system::System;
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
 use windows::core::PCWSTR;
@@ -179,7 +180,11 @@ impl App {
             places.iter().map(|place| (self.short_name(place), self.place_name(place))).collect();
         let favourites: Vec<(String, Location)> =
             aptus_core::bookmarks::menu_names(&names).into_iter().zip(places).collect();
-        aptus_core::menu::menu_bar(&|program| self.external.is_available(program), &favourites)
+        aptus_core::menu::menu_bar(
+            &|program| self.external.is_available(program),
+            &favourites,
+            System::Windows,
+        )
     }
 
     /// Opens a menu of the menu bar, and its neighbours if the user moves

@@ -50,6 +50,19 @@ Aptus and its helper exchange single lines of text through the helper's standard
 
 - File system paths are converted to the standard Windows form (`H:\folder`) as soon as they are typed or given on the command line, because some Windows functions refuse other spellings.  This refines the address bar behaviour in section 6: `/` is accepted, but the path is shown with `\` once the folder opens.
 
+### Paths on Linux
+
+**Chosen:** the core holds the rules of both systems as ordinary values (`System`), and a path tells which rules it follows: in the standard form, those of Linux start with `/` and those of Windows never do.
+
+**Alternatives:** compiling the core differently for each system would be shorter, but then the tests could only check the system they run on.  Two types of path would make every list, history and saved file deal with both.
+
+**What follows:**
+
+- On Linux, capital letters matter when comparing paths, and `\` and `:` are ordinary letters in names.
+- Linux allows names that are not valid text, such as those from an old zip file.  `linux_path` replaces each byte that is not text by a letter that Unicode never assigns, which can be reversed exactly, so such files can still be opened and renamed.
+- A path on Linux does not show which drive it is on, so the front end has to look at what is mounted where.
+- Commands that depend on Windows, such as "Cmder here", are left out of the menus on Linux (`Command::exists_on`).  Words that differ, such as "wastebasket", are in the same language file, under keys starting with `linux.`.
+
 ## 4. Directory tree state
 
 **Chosen:** each tab has its own set of expanded folders, saved between sessions.  In a split tab, each side has its own set.

@@ -1,4 +1,6 @@
 # UK English.  Text in {braces} is replaced when the program runs.
+#
+# Keys starting with "linux." replace the same ones without it on Linux.
 window.title = Aptus Explorer
 window.title-folder = {folder} – Aptus Explorer
 
@@ -241,3 +243,13 @@ new.shortcut = New shortcut
 new.shortcut-to = {name} - Shortcut
 
 about.text = Aptus Explorer {version}|A simple but fast file explorer.|Licensed under the GNU General Public License, version 3.|Includes the Atkinson Hyperlegible font, copyright 2020 Braille Institute of America, Inc., under the SIL Open Font License.
+
+linux.command.open-in-explorer = Open in file manager
+linux.command.create-shortcut = Create link
+linux.command.edit-settings = Edit settings
+linux.place.this-pc = Computer
+linux.confirm.no-bin = This drive has no wastebasket, so this cannot be undone.
+linux.confirm.recycle-one = Move the folder “{name}” to the wastebasket?
+linux.name.ending = “.” and “..” have a special meaning, so they cannot be names
+linux.program.terminal = Terminal
+linux.new.shortcut-to = Link to {name}

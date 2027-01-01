@@ -5,6 +5,7 @@ use aptus_core::location::Location;
 use aptus_core::operation::{
     check_name, drop_effect, numbered_name, BadName, Change, Done, Effect, Operation, Outcome, Undo,
 };
+use aptus_core::system::System;
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
@@ -273,7 +274,7 @@ impl App {
     pub fn transfer(&self, items: &[Location], folder: &Location, effect: Effect, was_cut: bool) {
         let is_on_phone = folder.is_on_phone() || items.iter().any(Location::is_on_phone);
         // Phones have rules of their own, even for files that were cut.
-        let allowed = drop_effect(items, folder, false, false);
+        let allowed = drop_effect(items, folder, false, false, &Location::root);
         let effect = if is_on_phone { allowed } else { Some(effect) };
         let Some(effect) = effect.filter(|_| *folder != Location::ThisPc) else {
             return;
@@ -476,7 +477,7 @@ impl App {
         if (location.name() == Some(name)) || (name.is_empty()) {
             return true;
         }
-        if let Err(problem) = check_name(name) {
+        if let Err(problem) = check_name(name, System::Windows) {
             let text = match problem {
                 BadName::Empty => self.translations.get(Text::NameEmpty).to_string(),
                 BadName::Ending => self.translations.get(Text::NameEnding).to_string(),
