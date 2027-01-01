@@ -295,7 +295,11 @@ impl Context<'_> {
             _ => {}
         }
         if let Some(custom) = self.settings.commands.get(id) {
-            if self.is_on_phone {
+            let items = self.items.iter();
+            let names: Vec<(&str, bool)> = items
+                .map(|(place, is_folder)| (place.name().unwrap_or_default(), *is_folder))
+                .collect();
+            if self.is_on_phone || (!custom.is_for(&names)) {
                 return None;
             }
             return Some(MenuItem::Named(custom.name.clone(), Action::Custom(id.to_string())));

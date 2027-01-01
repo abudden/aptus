@@ -1,6 +1,7 @@
 //! The contents of `aptus.toml`: settings that the user edits.
 
 use crate::menu::{self, MenuKind};
+use crate::pattern;
 use crate::programs::Program;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -18,7 +19,15 @@ pub struct CustomCommand {
     /// `{folder}` stands for the current folder.
     #[serde(default)]
     pub arguments: Vec<String>,
+    /// Patterns for the names of the files that it is for, such as
+    /// `Photos*.zip`.  If there are none, it is for everything.
+    #[serde(default)]
+    pub files: Vec<String>,
 }
+
+/// The most files for which a command is started separately.  Windows has the
+/// same limit, as opening hundreds of windows by accident would be unpleasant.
+pub const MOST_STARTS: usize = 15;
 
 /// The items of each menu, in order.  `None` keeps the usual ones.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -46,9 +55,7 @@ impl Shell {
     /// Whether it is Windows' own command interpreter, which has rules of its
     /// own for quotation marks and network folders.
     pub fn is_cmd(&self) -> bool {
-        let program = self.program().to_lowercase();
-        let name = program.rsplit(['\\', '/']).next().unwrap_or_default();
-        matches!(name, "cmd" | "cmd.exe")
+        is_cmd(&self.program())
     }
 
     pub fn arguments_for(&self, command: &str) -> Vec<String> {
@@ -188,13 +195,50 @@ impl Settings {
     }
 }
 
+pub fn is_cmd(program: &str) -> bool {
+    let program = program.to_lowercase();
+    let name = program.rsplit(['\\', '/']).next().unwrap_or_default();
+    matches!(name, "cmd" | "cmd.exe")
+}
+
 fn usual(kind: MenuKind) -> Vec<String> {
     kind.usual_items().iter().map(|item| item.to_string()).collect()
 }
 
 impl CustomCommand {
+    /// Whether the command is for these files and folders, which are given by
+    /// name and whether each is a folder.
+    pub fn is_for(&self, items: &[(&str, bool)]) -> bool {
+        if self.is_for_each() && (items.len() > MOST_STARTS) {
+            return false;
+        }
+        let is_wanted = |(name, is_folder): &(&str, bool)| {
+            (!is_folder) && self.files.iter().any(|file| pattern::matches(file, name))
+        };
+        self.files.is_empty() || ((!items.is_empty()) && items.iter().all(is_wanted))
+    }
+
+    /// Whether the program is started once for each file, because it is given
+    /// one file and not all of them.
+    fn is_for_each(&self) -> bool {
+        self.arguments.iter().any(|argument| argument.contains("{path}"))
+            && (!self.arguments.iter().any(|argument| argument == "{paths}"))
+    }
+
+    /// The arguments for each time that the program is to be started.
+    pub fn starts(&self, folder: &str, paths: &[String]) -> Vec<Vec<String>> {
+        if self.is_for_each() && (!paths.is_empty()) {
+            paths
+                .iter()
+                .map(|path| self.arguments_for(folder, std::slice::from_ref(path)))
+                .collect()
+        } else {
+            vec![self.arguments_for(folder, paths)]
+        }
+    }
+
     /// The arguments with the placeholders filled in.
-    pub fn arguments_for(&self, folder: &str, paths: &[String]) -> Vec<String> {
+    fn arguments_for(&self, folder: &str, paths: &[String]) -> Vec<String> {
         let first = paths.first().map_or(folder, String::as_str);
         let mut result = Vec::new();
         for argument in &self.arguments {
@@ -211,9 +255,86 @@ impl CustomCommand {
     }
 }
 
+/// The arguments of Windows' command interpreter as one text, for a command
+/// that follows `/c` or `/k`.
+///
+/// It does not understand the usual rules for quotation marks, and would act on
+/// symbols such as `&` in the name of a file.
+pub fn cmd_line(arguments: &[String]) -> String {
+    let is_start = |argument: &String| ["/c", "/k"].contains(&argument.to_lowercase().as_str());
+    let position = arguments.iter().position(is_start).map_or(0, |position| position + 1);
+    let (options, command) = arguments.split_at(position);
+    if options.is_empty() {
+        return arguments.join(" ");
+    }
+    // Leave symbols that stand alone, such as `>`, so that they still work.
+    let quoted = |argument: &String| {
+        let is_symbol = argument.chars().all(|letter| "&|<>()".contains(letter));
+        let is_plain = (!argument.is_empty())
+            && argument
+                .chars()
+                .all(|letter| (!letter.is_whitespace()) && (!"&|<>()^,;=".contains(letter)));
+        if is_plain || (is_symbol && (!argument.is_empty())) {
+            argument.clone()
+        } else {
+            format!("\"{argument}\"")
+        }
+    };
+    let command: Vec<String> = command.iter().map(quoted).collect();
+    // With `/s`, only the outer quotation marks are removed.
+    format!("/s {} \"{}\"", options.join(" "), command.join(" "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_for_some_files() {
+        let text = "[commands.a]\nname = 'A'\nprogram = 'a.exe'\nfiles = ['Photos*.zip', '*.jpg']";
+        let (settings, problems) = Settings::from_text(text);
+        assert_eq!(problems, []);
+        let command = &settings.commands["a"];
+        assert!(command.is_for(&[("photos 1.zip", false)]));
+        assert!(command.is_for(&[("Photos.zip", false), ("b.jpg", false)]));
+        assert!(!command.is_for(&[("Photos.zip", false), ("b.zip", false)]));
+        // The patterns are for files, so not for a folder or an empty space.
+        assert!(!command.is_for(&[("Photos.zip", true)]));
+        assert!(!command.is_for(&[]));
+        let any = CustomCommand { files: Vec::new(), ..command.clone() };
+        assert!(any.is_for(&[("x", true)]) && any.is_for(&[]));
+    }
+
+    #[test]
+    fn a_command_for_one_file_starts_for_each() {
+        let command = |arguments: &[&str]| CustomCommand {
+            name: "A".to_string(),
+            program: "a.exe".to_string(),
+            arguments: arguments.iter().map(|argument| argument.to_string()).collect(),
+            files: Vec::new(),
+        };
+        let paths = ["p1".to_string(), "p2".to_string()];
+        let one = command(&["-x", "{path}"]);
+        assert_eq!(one.starts("f", &paths), [["-x", "p1"], ["-x", "p2"]]);
+        assert_eq!(one.starts("f", &[]), [["-x", "f"]]);
+        assert_eq!(command(&["{paths}"]).starts("f", &paths), [["p1", "p2"]]);
+        assert_eq!(command(&["{folder}"]).starts("f", &paths), [["f"]]);
+        let many = vec![("a", false); MOST_STARTS + 1];
+        assert!(!one.is_for(&many));
+        assert!(one.is_for(&many[1..]) && command(&["{paths}"]).is_for(&many));
+    }
+
+    #[test]
+    fn arguments_for_the_command_interpreter() {
+        let line = |arguments: &[&str]| {
+            cmd_line(&arguments.iter().map(|argument| argument.to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            line(&["/K", "py", r"C:\a b.py", r"C:\a&b.zip", ">", "x.txt"]),
+            r#"/s /K "py "C:\a b.py" "C:\a&b.zip" > x.txt""#
+        );
+        assert_eq!(line(&["/?"]), "/?");
+    }
 
     #[test]
     fn a_complete_file() {

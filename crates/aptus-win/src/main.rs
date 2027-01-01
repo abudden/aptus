@@ -69,6 +69,8 @@ mod tree_view;
 mod watch;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod windows_menu;
 
 /// The hidden option that selects the helper mode.
 #[cfg(windows)]

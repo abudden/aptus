@@ -15,7 +15,7 @@ The Options window only changes the settings that you change there.  Your commen
 | `[shell]` | The `program` that runs commands typed in the address box, and its `arguments`, in which `{command}` stands for the command |
 | `[icons]` | `overlays = false` turns off the pictures that programs such as TortoiseHg put over icons |
 | `[sounds]` | `questions = true` makes a sound with each question, such as before deleting for good |
-| `[commands.<name>]` | A command of your own, with its `name`, `program` and `arguments`.  Add `<name>` to a menu to see it |
+| `[commands.<name>]` | A command of your own, with its `name`, `program` and `arguments`, and optionally `files`, a list of patterns such as `"Photos*.zip"` for the names of the files it is for.  Add `<name>` to a menu to see it |
 
 Any command of Aptus can be put in a menu, using the names in [`en-GB.lang`](../crates/aptus-core/locales/en-GB.lang) without `command.`.  The submenus are `open-with`, `7-zip`, `view`, `sort-by` and `group-by`.
 

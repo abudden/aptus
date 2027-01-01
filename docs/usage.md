@@ -106,10 +106,18 @@ There are separate menus for files, for folders (in the list or tree), and for t
 - **General**: dark mode, condensed text, hidden files, pictures over icons, and whether questions make a sound.  They do not unless you ask.
 - **Programs**: where Aptus found each program.  Fill in a box to use another copy, or one that Aptus did not find.
 - **Menu for files, folders** and **empty space**: what each right-click menu contains, and in what order.  Select an item on the right and choose Add, or double-click it, to put it after the one selected on the left.
-- **Your commands**: commands to add to the menus, each with a name, a program and its arguments.
+- **Your commands**: commands to add to the menus, each with a name, a program and its arguments.  See [below](#your-own-commands).
 - **Address box**: the program that runs commands typed there.
 
 Nothing changes until you choose OK.  The settings are kept in [`aptus.toml`](files.md#aptustoml), which you can also edit yourself: "Edit as text" opens it, and changes apply when you return to Aptus.
+
+### Your own commands
+
+"Copy from Windows" lists the commands that you or other programs have added to Windows' own right-click menus in the registry.  Choose one to copy it, and then change the copy as you like.  The original stays as it is.  Entries supplied by extensions, such as those of 7-Zip, are not listed, but are still under "Show more options".
+
+To show a command only for some files, describe their names in "Only for files with these names".  `*` stands for any characters and `?` for one, so `Photos*.zip` means zip files whose names start with "Photos".  Separate several with semicolons.  If several files are selected, all of them must match.
+
+With `{path}` in its arguments, the program is started once for each selected file, and is not offered for more than 15.  With `{paths}` it is started once, with all of them.
 
 ## Folders that cannot be opened
 

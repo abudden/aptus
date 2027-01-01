@@ -513,8 +513,10 @@ const CHECKS: &[Check] = &[
         act: |app, folder| {
             let settings = format!(
                 "[programs]\n7-zip = '{0}'\nbeyond-compare = '{0}'\ncygwin = '{0}'\n\
-                 [menus]\nfile = ['mine', 'compare-to-left', '7-zip', 'cygwin-here', 'open']\n\
-                 [commands.mine]\nname = 'Mine'\nprogram = 'mine.exe'\narguments = ['{{path}}']",
+                 [menus]\nfile = ['mine', 'compare-to-left', '7-zip', 'cygwin-here', 'open', 'two']\n\
+                 [commands.mine]\nname = 'Mine'\nprogram = 'mine.exe'\narguments = ['{{path}}']\n\
+                 [commands.two]\nname = 'Two'\nprogram = 'cmd.exe'\n\
+                 arguments = ['/c', 'two', '{{path}}']\nfiles = ['FILE2*']",
                 folder.join(r"files\file2.txt").display(),
             );
             let _ = fs::write(folder.join("aptus.toml"), settings);
@@ -579,6 +581,12 @@ const CHECKS: &[Check] = &[
             }
             app.external.recorded.replace(Some(Vec::new()));
             app.select_names(&["file2.txt"]);
+            // This one is only for files with certain names.
+            let is_offered = menu_texts(app).contains(&"Two".to_string());
+            app.act(Action::Custom("two".to_string()));
+            let two = app.external.recorded.replace(Some(Vec::new())).unwrap_or_default();
+            let line = format!("/s /c \"two {}\"", folder.join("file2.txt").display());
+            let is_right = two.iter().map(|launch| &launch.raw).eq([&line]);
             app.run(Command::SelectLeft);
             app.run(Command::CygwinHere);
             app.select_names(&["file10.txt"]);
@@ -590,7 +598,9 @@ const CHECKS: &[Check] = &[
             let path = |name: &str| folder.join(name).to_string_lossy().into_owned();
             let arguments: Vec<_> =
                 recorded.iter().map(|launch| launch.arguments.clone()).collect();
-            (texts == ["Mine", "Compare to “file2.txt”", "7-Zip", "Open"])
+            is_offered
+                && is_right
+                && (texts == ["Mine", "Compare to “file2.txt”", "7-Zip", "Open"])
                 && recorded.iter().all(|launch| launch.folder == folder.to_string_lossy())
                 && (arguments
                     == [

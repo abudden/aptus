@@ -138,6 +138,11 @@ fn set_command(
     command.insert("name", value(&new.name));
     command.insert("program", value(&new.program));
     command.insert("arguments", value(Array::from_iter(&new.arguments)));
+    if new.files.is_empty() {
+        command.remove("files");
+    } else {
+        command.insert("files", value(Array::from_iter(&new.files)));
+    }
     Ok(())
 }
 
@@ -219,6 +224,7 @@ mod tests {
             name: "Print \"it\"".to_string(),
             program: r"C:\print.exe".to_string(),
             arguments: vec!["/a".to_string(), "{paths}".to_string()],
+            files: vec!["Photos*.zip".to_string()],
         };
         settings.commands.insert("print-it".to_string(), command);
     }

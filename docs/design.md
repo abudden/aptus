@@ -197,6 +197,18 @@ These were proposed in the requirements review and stand unless the owner object
 
 **Alternatives:** applying each change at once needs no OK button, but gives no way back from an experiment with the menus.  Editing only the text file, as before, is still possible.
 
+### The user's own commands
+
+**Chosen:** a command can have patterns for the names of its files, and is left out of the menu unless every selected file matches.  Commands already in Windows' menus can be copied from the registry, once, and then belong to Aptus.
+
+**What follows:**
+
+- Windows starts a program once for each file when its command contains `%1`, so Aptus does the same for `{path}`, with the same limit of 15 files.
+- Windows' command interpreter has its own rules for quotation marks, and acts on symbols such as `&` in names.  A command that uses it is therefore put together separately, with every path between quotation marks.
+- Only commands written in the registry can be copied.  Those of extensions would need the extensions to be loaded.
+
+**Alternative:** showing everything from the registry in Aptus' menus at all times.  The menus would then fill up with entries that other programs add, which is what a menu of one's own avoids.
+
 ### Questions and sounds
 
 **Chosen:** questions use a task dialogue with an icon that Aptus supplies, and `MessageBeep` only if sounds are wanted.  A message box with a warning icon always makes a sound.  Without the icon it would be silent, but would no longer look like a warning.
