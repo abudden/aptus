@@ -55,6 +55,7 @@ command.keep-pins-visible = Keep pinned folders visible
 command.show-tree = Show directory tree
 command.show-hidden = Show hidden files
 command.dark-mode = Dark mode
+command.condensed-text = Condensed text
 command.sort-by-name = Name
 command.sort-by-modified = Date modified
 command.sort-by-type = Type

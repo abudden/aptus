@@ -144,7 +144,7 @@ These were proposed in the requirements review and stand unless the owner object
 | Undo close tab is Shift-Ctrl-W | Browsers use Ctrl-Shift-T | Support both |
 | Configuration next to the executable | Tab state changes constantly, and the folder may be read-only | Two files: `aptus.toml` for settings you edit and `aptus-state.toml` for tabs and tree state.  If the folder is read-only, say so clearly and carry on without saving |
 | Split view | Unclear which side the toolbar and address bar act on | They act on the active side, which is visibly highlighted |
-| Distinguishable 0/O/o and l/I/1 | Segoe UI, the Windows default, has near-identical `I` and `l`.  Menus drawn by Windows use the system font | Bundle an openly licensed font (candidate: Atkinson Hyperlegible) and draw our own menus with it.  "Show more options" and Windows dialogues keep the system font |
+| Distinguishable 0/O/o and l/I/1 | Segoe UI, the Windows default, has near-identical `I` and `l`.  Menus drawn by Windows use the system font | Bundle an openly licensed font (Atkinson Hyperlegible, in two widths) and draw our own menus with it.  "Show more options" and Windows dialogues keep the system font |
 | Edit with Vim, Cmder, Cygwin and so on | Install locations vary | Built-in detection that can be overridden in `aptus.toml`.  A "Check external commands" window lists what was found, what was not, and where it looked |
 
 ## 7. Menu items needing care
@@ -191,7 +191,7 @@ These were proposed in the requirements review and stand unless the owner object
 1. The ordinary Windows title bar.
 2. A menu bar: File, Edit, View, Favourites, Tools and Help.
 3. A toolbar with Back, Forward and Up, labelled New Folder and New Text File buttons, the address bar and the filter box.
-4. The tabs, each showing its drive letter, and a pin if locked.
+4. The tabs, each showing its drive letter on its icon, and a pin if locked.  They use as many rows as they need.
 5. The directory tree, with pinned folders in a separate area at the top, and the file list.  In a split tab, each side has its own tree, list and path heading, and the active side is highlighted.
 6. The status bar.
 
@@ -206,6 +206,16 @@ The menu bar, toolbar, tabs and status bar are drawn by one module (`chrome`) on
 Every action is a `Command` in the core, with an identifier and default shortcuts.  Menus, buttons, shortcuts and the self-test all run the same commands.
 
 A new tab shows the same folder as the current one, on the grounds that the next folder is often nearby.  This PC was the alternative.
+
+### Tabs and the width of text
+
+**Chosen:** tabs are as wide as their names, and continue on further rows when the first is full.  The rows never change places, so choosing a tab moves nothing.  Shortening the names, as web browsers do, makes folders hard to tell apart.
+
+Each tab is kept narrow: the drive letter is drawn on the folder icon, and the cross for closing it covers the end of the name while the pointer is there, so it needs no space of its own.  The rules for the rows are in the core (`tab_rows`).
+
+**Chosen:** a condensed version of the bundled font, with a choice in the View menu.  Atkinson Hyperlegible has no condensed version, so `scripts/condense-fonts.py` makes one, by reducing the width of every letter to 88%.  The font's licence allows this.
+
+**Alternatives:** IBM Plex Sans Condensed is about 8% narrower than the original instead of 12%, and has no mark in its zero, so 0 and O look alike.  Windows can narrow a font by itself, but only by whole pixels, which on an ordinary screen is a choice between 83% and 100%.
 
 ### The address box
 

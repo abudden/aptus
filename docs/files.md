@@ -25,7 +25,7 @@ What is remembered between sessions.  Aptus rewrites this file shortly after eve
 
 | Section | Contents |
 | --- | --- |
-| `[layout]` | Window position, tree width, column widths, dark mode, and whether hidden files are shown |
+| `[layout]` | Window position, tree width, column widths, dark mode, condensed text, and whether hidden files are shown |
 | `[session]` | Which tab is active |
 | `[bookmarks]` | Your favourites and pinned folders.  To put them in another order, edit this list while Aptus is closed |
 | `[[session.tabs]]` | Each tab: its custom name, whether it is locked, whether the tree is shown, and which side is active |

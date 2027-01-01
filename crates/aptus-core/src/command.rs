@@ -59,6 +59,7 @@ define_commands! {
     ShowTree => "show-tree", ["F9"];
     ShowHidden => "show-hidden", ["Ctrl+H"];
     DarkMode => "dark-mode", [];
+    CondensedText => "condensed-text", [];
     SortByName => "sort-by-name", [];
     SortByModified => "sort-by-modified", [];
     SortByType => "sort-by-type", [];
