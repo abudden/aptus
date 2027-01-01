@@ -10,7 +10,9 @@ To open a folder in a new tab, give its path on the command line: `aptus.exe H:\
 - Drag a tab to move it.  Middle-click it to close it.
 - A **locked** tab has a pin.  It never changes folder: going anywhere from it opens a new tab.  It cannot be closed until it is unlocked.
 - Closed tabs can be reopened, in the same place and with the same open folders, even after restarting Aptus.
-- When too many tabs are open to fit, they become narrower, and then scroll to keep the active one in view.
+- When too many tabs are open to fit in one row, they continue on further rows, so their names are never shortened.  If the rows would fill more than half of the window, only those around the active tab are shown.
+- A tab's cross appears when the pointer is over it.
+- The letter on a tab's icon is its drive.
 
 ## The directory tree
 

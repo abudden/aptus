@@ -28,6 +28,8 @@ pub struct Layout {
     pub columns: [i32; 4],
     pub show_hidden: bool,
     pub dark: bool,
+    /// Whether to use the narrower letters.
+    pub condensed: bool,
 }
 
 impl Default for Layout {
@@ -38,6 +40,7 @@ impl Default for Layout {
             columns: [0, 130, 150, 80],
             show_hidden: false,
             dark: false,
+            condensed: true,
         }
     }
 }

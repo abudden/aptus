@@ -44,6 +44,9 @@ struct Progress {
 }
 
 thread_local! {
+    /// Measurements from before a check.
+    static TEXT_WIDTH: Cell<i32> = const { Cell::new(0) };
+    static TABS_BOTTOM: Cell<i32> = const { Cell::new(0) };
     /// How many items were in the Recycle Bin before a check.
     static BIN_COUNT: Cell<Option<i64>> = const { Cell::new(None) };
     static PROGRESS: RefCell<Option<&'static Progress>> = const { RefCell::new(None) };
@@ -139,6 +142,41 @@ const CHECKS: &[Check] = &[
             unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
         },
         expect: |app, _| app.types.times_forgotten.get() > 0,
+    },
+    Check {
+        name: "changes the width of the text",
+        act: |app, _| {
+            let before = app.text_width("The width of some text");
+            TEXT_WIDTH.set(before);
+            app.run(Command::CondensedText);
+        },
+        expect: |app, _| app.text_width("The width of some text") > TEXT_WIDTH.get(),
+    },
+    Check {
+        name: "puts tabs on further rows, without shortening them",
+        act: |app, _| {
+            app.run(Command::CondensedText);
+            TABS_BOTTOM.set(app.areas().tabs.bottom);
+            for _ in 0..40 {
+                app.run(Command::NewTab);
+            }
+        },
+        expect: |app, _| {
+            let (first, last) = (app.tab_area(0), app.tab_area(40));
+            first.zip(last).is_some_and(|(first, last)| {
+                let has_same_width = (first.right - first.left) == (last.right - last.left);
+                (last.top > first.top) && has_same_width
+            }) && (app.areas().tabs.bottom > TABS_BOTTOM.get())
+        },
+    },
+    Check {
+        name: "goes back to one row of tabs",
+        act: |app, _| {
+            for _ in 0..40 {
+                app.run(Command::CloseTab);
+            }
+        },
+        expect: |app, _| app.areas().tabs.bottom == TABS_BOTTOM.get(),
     },
     Check {
         name: "goes back",

@@ -6,6 +6,8 @@ use aptus_core::format;
 use aptus_core::i18n::Text;
 use aptus_core::listings::Failure;
 use aptus_core::location::Location;
+use aptus_core::session::Tab;
+use aptus_core::tab_rows::{self, first_row, Place};
 use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::*;
@@ -19,17 +21,26 @@ use crate::app::App;
 use crate::drag::Spot;
 use crate::io::Job;
 use crate::shell::TypeCache;
+use crate::theme;
 use crate::win::draw_text;
 
 // Sizes for a standard screen, from top to bottom of the window.
 const MENU_BAR_HEIGHT: i32 = 24;
 const TOOLBAR_HEIGHT: i32 = 32;
-const TABS_HEIGHT: i32 = 28;
+const TAB_ROW_HEIGHT: i32 = 25;
 const STATUS_HEIGHT: i32 = 22;
-const TAB_WIDEST: i32 = 230;
-const TAB_NARROWEST: i32 = 72;
+const TAB_NARROWEST: i32 = 44;
+/// The space on either side of the contents of a tab.
+const TAB_MARGIN: i32 = 5;
+/// The space for an icon and for the symbol of a locked tab.
+const TAB_ICON: i32 = 19;
+const TAB_PIN: i32 = 11;
+/// The space between neighbouring tabs.
+const TAB_GAP: i32 = 2;
+/// The space before the first tab of each row.
+const STRIP_MARGIN: i32 = 4;
 const FILTER_WIDTH: i32 = 170;
-const NEW_TAB_WIDTH: i32 = 28;
+const NEW_TAB_WIDTH: i32 = 26;
 
 /// Something in the drawn parts that reacts to the mouse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,8 +100,10 @@ impl App {
             top = area.bottom;
             area
         };
+        let places = tab_rows::arrange(&self.tab_widths(), self.tab_room(&client));
+        let (_, tab_rows) = self.tab_rows(&client, &places);
         let (menu_bar, toolbar, tabs) =
-            (row(MENU_BAR_HEIGHT), row(TOOLBAR_HEIGHT), row(TABS_HEIGHT));
+            (row(MENU_BAR_HEIGHT), row(TOOLBAR_HEIGHT), row(TAB_ROW_HEIGHT * (tab_rows as i32)));
         let status_top = (client.bottom - self.scale(STATUS_HEIGHT)).max(tabs.bottom);
         Areas {
             menu_bar,
@@ -191,45 +204,77 @@ impl App {
         RECT { left: right - width, right, top: bar.top + inset, bottom: bar.bottom - inset }
     }
 
-    /// Shares the width between the tabs, and scrolls them if there are too
-    /// many, so that the active one is always visible.
+    /// How wide each tab would like to be, which shows its whole title.
+    fn tab_widths(&self) -> Vec<i32> {
+        let session = self.session.borrow();
+        let width_of = |tab: &Tab| {
+            // The active tab is bold.  Allow for that in every tab, so that
+            // choosing one does not move the others.
+            let text = self.bold_text_width(&self.tab_title(tab));
+            let pin = if tab.locked { TAB_PIN } else { 0 };
+            let others = self.scale(TAB_MARGIN + pin + TAB_ICON + TAB_MARGIN + TAB_GAP);
+            (text + others).max(self.scale(TAB_NARROWEST))
+        };
+        session.tabs().iter().map(width_of).collect()
+    }
+
+    /// The width that the tabs can use.
+    fn tab_room(&self, client: &RECT) -> i32 {
+        // Leave room for the button that opens another.
+        client.right - self.scale(STRIP_MARGIN + NEW_TAB_WIDTH)
+    }
+
+    /// The rows of tabs to show: the first, and how many.
+    fn tab_rows(&self, client: &RECT, places: &[Place]) -> (usize, usize) {
+        let rows = places.last().map_or(1, |place| place.row + 1);
+        // The files still need most of the window.
+        let most = (client.bottom / 2) / self.scale(TAB_ROW_HEIGHT);
+        let room = usize::try_from(most).unwrap_or(1).max(1);
+        let active = places.get(self.session.borrow().active_index());
+        (first_row(active.map_or(0, |place| place.row), rows, room), rows.min(room))
+    }
+
+    /// Where each tab goes.  Those on rows that are not shown have no area.
     fn tab_areas(&self) -> Vec<RECT> {
         let strip = self.areas().tabs;
-        let session = self.session.borrow();
-        let wanted: Vec<i32> = session
-            .tabs()
-            .iter()
-            .map(|tab| {
-                // The active tab is bold, so always allow for that.
-                let text = self.bold_text_width(&self.tab_title(tab));
-                (text + self.scale(74)).clamp(self.scale(TAB_NARROWEST), self.scale(TAB_WIDEST))
-            })
-            .collect();
-        let available = strip.right - self.scale(NEW_TAB_WIDTH) - self.scale(8);
-        let total: i32 = wanted.iter().sum();
-        let widths: Vec<i32> = if total <= available {
-            wanted
-        } else {
-            // Reduce only the widest tabs, by finding the limit that fits.
-            let fits = |limit: i32| wanted.iter().map(|width| (*width).min(limit)).sum::<i32>();
-            let narrowest = self.scale(TAB_NARROWEST);
-            let mut limit = self.scale(TAB_WIDEST);
-            while (limit > narrowest) && (fits(limit) > available) {
-                limit -= 1;
+        let mut client = RECT::default();
+        // SAFETY: the window handle is ours and the rectangle is live.
+        let _ = unsafe { GetClientRect(self.window.get(), &mut client) };
+        let places = tab_rows::arrange(&self.tab_widths(), self.tab_room(&client));
+        let (first, count) = self.tab_rows(&client, &places);
+        let area_of = |place: &Place| {
+            if (place.row < first) || (place.row >= (first + count)) {
+                return RECT::default();
             }
-            wanted.iter().map(|width| (*width).min(limit)).collect()
+            let left = strip.left + self.scale(STRIP_MARGIN) + place.left;
+            let top = strip.top + (self.scale(TAB_ROW_HEIGHT) * ((place.row - first) as i32));
+            RECT {
+                left,
+                right: left + place.width,
+                top: top + self.scale(2),
+                bottom: top + self.scale(TAB_ROW_HEIGHT),
+            }
         };
-        let before_active: i32 = widths[..=session.active_index()].iter().sum();
-        let scroll = (before_active - available).max(0);
-        let mut left = self.scale(4) - scroll;
-        widths
-            .into_iter()
-            .map(|width| {
-                let area = RECT { left, right: left + width, top: strip.top + 2, ..strip };
-                left = area.right;
-                area
-            })
-            .collect()
+        places.iter().map(area_of).collect()
+    }
+
+    /// Moves a tab that is being dragged, if it has reached another.
+    fn tab_dragged(&self, from: usize, point: POINT) {
+        let Some(to) = self.tab_at(point).filter(|to| *to != from) else {
+            return;
+        };
+        let strip = self.areas().tabs;
+        let mut client = RECT::default();
+        // SAFETY: the window handle is ours and the rectangle is live.
+        let _ = unsafe { GetClientRect(self.window.get(), &mut client) };
+        let (widths, room) = (self.tab_widths(), self.tab_room(&client));
+        let (first, _) = self.tab_rows(&client, &tab_rows::arrange(&widths, room));
+        let row = first + (((point.y - strip.top) / self.scale(TAB_ROW_HEIGHT)).max(0) as usize);
+        let x = point.x - strip.left - self.scale(STRIP_MARGIN);
+        if tab_rows::should_move(&widths, room, from, to, (row, x)) {
+            self.chrome.pressed.set(Some(Hot::Tab(to)));
+            self.change(|session| session.move_tab(from, to));
+        }
     }
 
     /// The tab at a point in the window.
@@ -375,6 +420,10 @@ impl App {
         let tabs = self.session.borrow().tabs().to_vec();
         let active = self.session.borrow().active_index();
         for (index, (area, tab)) in areas.iter().zip(&tabs).enumerate() {
+            if area.bottom == 0 {
+                // There is no room for its row.
+                continue;
+            }
             let is_active = index == active;
             let hovered = self.chrome.hovered.get();
             let is_drop = *self.dragging.spot.borrow() == Some(Spot::Tab(index));
@@ -389,7 +438,7 @@ impl App {
                 theme.panel
             };
             // Leave a gap between neighbours.
-            let shape = RECT { right: area.right - self.scale(2), ..*area };
+            let shape = RECT { right: area.right - self.scale(TAB_GAP), ..*area };
             FillRect(dc, &shape, fill);
             if is_active {
                 let accent = RECT { bottom: shape.top + self.scale(2), ..shape };
@@ -398,37 +447,40 @@ impl App {
             self.add_hot(shape, Hot::Tab(index));
 
             let middle = (shape.top + shape.bottom) / 2;
-            let mut left = shape.left + self.scale(8);
+            let mut left = shape.left + self.scale(TAB_MARGIN);
             if tab.locked {
                 self.draw_pin(dc, left + self.scale(3), middle);
-                left += self.scale(12);
+                left += self.scale(TAB_PIN);
             }
             let colours = &theme.colours;
-            if let Some(letter) = tab.pane().location.drive_letter() {
-                let place = RECT { left, ..shape };
-                draw_text(dc, &letter.to_string(), fonts.regular, colours.faint_text, place, LINE);
-                left += self.scale(12);
-            }
             self.draw_icon(dc, self.types.folder().icon, left, middle);
-            left += self.scale(20);
+            if let Some(letter) = tab.pane().location.drive_letter() {
+                self.draw_drive_letter(dc, letter, left, middle);
+            }
+            left += self.scale(TAB_ICON);
 
             // Locked tabs cannot be closed, so they have no button for it.
-            let has_close = (!tab.locked) && (is_active || is_hovered) && (tabs.len() > 1);
+            // It covers the end of the title, but only under the pointer, so
+            // that tabs need no space for it.
+            let has_close = (!tab.locked) && is_hovered && (!is_drop) && (tabs.len() > 1);
             let close_width = self.scale(18);
-            let right = shape.right - if has_close { close_width } else { self.scale(6) };
-            let place = RECT { left, right, ..shape };
+            let place = RECT { left, ..shape };
             let font = if is_active { fonts.bold } else { fonts.regular };
             let title = self.tab_title(tab);
             draw_text(dc, &title, font, colours.text, place, LINE | DT_END_ELLIPSIS);
             if has_close {
                 let close = RECT { left: shape.right - close_width, ..shape };
+                let below_accent = RECT { top: shape.top + self.scale(2), ..close };
+                FillRect(dc, &below_accent, fill);
                 self.draw_cross(dc, close, hovered == Some(Hot::CloseTab(index)));
                 self.add_hot(close, Hot::CloseTab(index));
             }
         }
-        let left = areas.last().map_or(0, |area| area.right) + self.scale(2);
+        let Some(last) = areas.last().filter(|area| area.bottom != 0) else {
+            return;
+        };
         let new_tab =
-            RECT { left, right: left + self.scale(NEW_TAB_WIDTH), top: strip.top + 2, ..strip };
+            RECT { left: last.right, right: last.right + self.scale(NEW_TAB_WIDTH), ..*last };
         let hot = Hot::Command(Command::NewTab);
         if self.chrome.hovered.get() == Some(hot) {
             FillRect(dc, &new_tab, theme.hover);
@@ -438,6 +490,32 @@ impl App {
         self.draw_lines(dc, &[(x - size, y), (x + size + 1, y)], colour, self.scale(1));
         self.draw_lines(dc, &[(x, y - size), (x, y + size + 1)], colour, self.scale(1));
         self.add_hot(new_tab, hot);
+    }
+
+    /// Draws a drive letter over a folder icon.
+    ///
+    /// Folder icons differ between versions of Windows, so the letter has a
+    /// pale edge to keep it clear of whatever is behind.
+    unsafe fn draw_drive_letter(&self, dc: HDC, letter: char, left: i32, middle: i32) {
+        let fonts = self.fonts();
+        let (size, unit) = (TypeCache::icon_size(), self.scale(1));
+        let text = letter.to_string();
+        // The front of the folder is a little below the middle of the icon.
+        let top = middle - (size / 2) + unit;
+        let place = RECT { left, right: left + size, top, bottom: top + size };
+        let draw = |x: i32, y: i32, colour: COLORREF| {
+            let place = RECT {
+                left: place.left + x,
+                right: place.right + x,
+                top: place.top + y,
+                bottom: place.bottom + y,
+            };
+            draw_text(dc, &text, fonts.small, colour, place, LINE | DT_CENTER | DT_NOCLIP);
+        };
+        for (x, y) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+            draw(x * unit, y * unit, theme::LIGHT.background);
+        }
+        draw(0, 0, theme::LIGHT.text);
     }
 
     /// Draws a small cross, for closing a tab or clearing the filter.
@@ -630,14 +708,7 @@ impl App {
         }
         // Dragging a tab over another moves it there.
         if let Some(Hot::Tab(from)) = self.chrome.pressed.get() {
-            let to = self
-                .tab_areas()
-                .iter()
-                .position(|area| (point.x >= area.left) && (point.x < area.right));
-            if let Some(to) = to.filter(|to| *to != from) {
-                self.chrome.pressed.set(Some(Hot::Tab(to)));
-                self.change(|session| session.move_tab(from, to));
-            }
+            self.tab_dragged(from, point);
         }
     }
 

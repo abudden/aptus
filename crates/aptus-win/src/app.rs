@@ -241,7 +241,7 @@ impl App {
             types: TypeCache::default(),
             icons: RefCell::default(),
             theme: RefCell::new(Rc::new(Theme::new(state.layout.dark))),
-            fonts: RefCell::new(Rc::new(Fonts::new(DEFAULT_DPI))),
+            fonts: RefCell::new(Rc::new(Fonts::new(DEFAULT_DPI, state.layout.condensed))),
             dpi: Cell::new(DEFAULT_DPI),
             // SAFETY: the call has no memory safety requirements.
             measuring: unsafe { CreateCompatibleDC(None) },
@@ -465,7 +465,19 @@ impl App {
     fn set_dpi(&self, dpi: u32) {
         let dpi = dpi.max(1);
         self.dpi.set(dpi);
-        let fonts = Rc::new(Fonts::new(dpi));
+        self.create_fonts();
+        for side in &self.sides {
+            let (width, height) = (self.scale(ICON_CELL.0), self.scale(ICON_CELL.1));
+            let spacing = ((height << 16) | width) as isize;
+            send(side.list.get(), LVM_SETICONSPACING, 0, spacing);
+        }
+        self.arrange();
+    }
+
+    /// Gives every control a font of the right size and width.
+    fn create_fonts(&self) {
+        let is_condensed = self.layout.borrow().condensed;
+        let fonts = Rc::new(Fonts::new(self.dpi.get(), is_condensed));
         // Keep the old fonts alive until every control has the new ones.
         let old_fonts = self.fonts.replace(fonts.clone());
         send(self.address.get(), WM_SETFONT, fonts.regular.0 as usize, 1);
@@ -474,13 +486,7 @@ impl App {
             send(side.list.get(), WM_SETFONT, fonts.regular.0 as usize, 1);
             send(side.tree.control.get(), WM_SETFONT, fonts.regular.0 as usize, 1);
         }
-        for side in &self.sides {
-            let (width, height) = (self.scale(ICON_CELL.0), self.scale(ICON_CELL.1));
-            let spacing = ((height << 16) | width) as isize;
-            send(side.list.get(), LVM_SETICONSPACING, 0, spacing);
-        }
         drop(old_fonts);
-        self.arrange();
     }
 
     /// One half of the area below the tabs, or all of it if there is no split.
@@ -1237,6 +1243,7 @@ impl App {
             Command::KeepPinsVisible => tab.pins_stay_visible,
             Command::ShowHidden => layout.show_hidden,
             Command::DarkMode => layout.dark,
+            Command::CondensedText => layout.condensed,
             Command::SortByName => pane.sort.key == SortKey::Name,
             Command::SortByModified => pane.sort.key == SortKey::Modified,
             Command::SortByType => pane.sort.key == SortKey::Type,
@@ -1372,6 +1379,17 @@ impl App {
                 self.layout.borrow_mut().dark = dark;
                 self.theme.replace(Rc::new(Theme::new(dark)));
                 self.apply_theme();
+                self.save_soon();
+            }
+            Command::CondensedText => {
+                let condensed = !self.layout.borrow().condensed;
+                self.layout.borrow_mut().condensed = condensed;
+                self.create_fonts();
+                for side in 0..self.sides.len() {
+                    self.fit_columns(side);
+                }
+                self.arrange();
+                self.repaint_all();
                 self.save_soon();
             }
             Command::SortByName => self.sort_by(SortKey::Name),

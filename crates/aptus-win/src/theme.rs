@@ -7,7 +7,8 @@ use windows::Win32::Foundation::{COLORREF, FARPROC, HWND};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
     AddFontMemResourceEx, CreateFontW, CreateSolidBrush, DeleteObject, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, FW_BOLD, FW_NORMAL, HBRUSH, HFONT, OUT_DEFAULT_PRECIS,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, FONT_WEIGHT, FW_BOLD, FW_NORMAL, HBRUSH, HFONT,
+    OUT_DEFAULT_PRECIS,
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Controls::SetWindowTheme;
@@ -15,6 +16,9 @@ use windows::Win32::UI::Controls::SetWindowTheme;
 /// The fonts are built in so that there is only one file to copy.
 static REGULAR: &[u8] = include_bytes!("../fonts/AtkinsonHyperlegible-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/AtkinsonHyperlegible-Bold.ttf");
+/// The same, made narrower by `scripts/condense-fonts.py`.
+static CONDENSED: &[u8] = include_bytes!("../fonts/AptusCondensed-Regular.ttf");
+static CONDENSED_BOLD: &[u8] = include_bytes!("../fonts/AptusCondensed-Bold.ttf");
 
 /// The colours of one appearance.
 #[derive(Clone, Copy)]
@@ -113,15 +117,17 @@ impl Drop for Theme {
     }
 }
 
-/// The two weights of the user interface font at one screen scaling.
+/// The user interface font at one screen scaling.
 pub struct Fonts {
     pub regular: HFONT,
     pub bold: HFONT,
+    /// For the drive letters on icons.
+    pub small: HFONT,
 }
 
 /// Makes the built-in fonts available to this process only.
 pub fn register_fonts() {
-    for data in [REGULAR, BOLD] {
+    for data in [REGULAR, BOLD, CONDENSED, CONDENSED_BOLD] {
         let added = 0u32;
         // SAFETY: the data is static and its length is correct.
         unsafe {
@@ -133,17 +139,18 @@ pub fn register_fonts() {
 impl Fonts {
     /// Creates 9.5 point fonts, slightly larger than Windows' usual 9 because
     /// this typeface looks a little small.
-    pub fn new(dpi: u32) -> Fonts {
+    pub fn new(dpi: u32, is_condensed: bool) -> Fonts {
         // A negative height means the size of the letters, not of the line.
-        let height = -(((dpi as f32) * 9.5 / 72.0).round() as i32);
-        let create = |weight| unsafe {
+        let height = |points: f32| -(((dpi as f32) * points / 72.0).round() as i32);
+        let name = if is_condensed { w!("Aptus Condensed") } else { w!("Atkinson Hyperlegible") };
+        let create = |points: f32, weight: FONT_WEIGHT| unsafe {
             // SAFETY: the name is a static string.
             CreateFontW(
-                height,
+                height(points),
                 0,
                 0,
                 0,
-                weight,
+                weight.0 as i32,
                 0,
                 0,
                 0,
@@ -152,16 +159,20 @@ impl Fonts {
                 CLIP_DEFAULT_PRECIS,
                 CLEARTYPE_QUALITY,
                 0,
-                w!("Atkinson Hyperlegible"),
+                name,
             )
         };
-        Fonts { regular: create(FW_NORMAL.0 as i32), bold: create(FW_BOLD.0 as i32) }
+        Fonts {
+            regular: create(9.5, FW_NORMAL),
+            bold: create(9.5, FW_BOLD),
+            small: create(7.5, FW_BOLD),
+        }
     }
 }
 
 impl Drop for Fonts {
     fn drop(&mut self) {
-        for font in [self.regular, self.bold] {
+        for font in [self.regular, self.bold, self.small] {
             // SAFETY: the fonts were created in `new` and are no longer in use.
             let _ = unsafe { DeleteObject(font.into()) };
         }
