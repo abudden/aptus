@@ -44,6 +44,7 @@ command.rename = Rename
 command.new-folder = New Folder
 command.new-text-file = New Text File
 command.select-all = Select all
+command.select-none = Select nothing
 command.split-view = Split view
 command.other-side = Go to other side
 command.view-details = Details

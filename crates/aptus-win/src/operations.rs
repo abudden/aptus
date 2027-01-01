@@ -12,8 +12,12 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
+use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
-use windows::Win32::UI::Controls::EM_SETSEL;
+use windows::Win32::UI::Controls::{
+    TaskDialogIndirect, EM_SETSEL, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TDCBF_NO_BUTTON,
+    TDCBF_YES_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION, TDF_USE_HICON_MAIN,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -292,14 +296,36 @@ impl App {
             self.operations.questions.set(self.operations.questions.get() + 1);
             return answer;
         }
+        let has_sound = self.external.settings.borrow().sounds.questions;
         let title = wide(self.translations.get(Text::ConfirmTitle));
         let question = wide(question);
-        let style = MB_YESNO | MB_ICONWARNING;
-        // SAFETY: the texts are live and end with zeros.
-        let answer = unsafe {
-            MessageBoxW(Some(self.window.get()), pointer(&question), pointer(&title), style)
+        let mut answer = 0;
+        // SAFETY: the texts and icon are live, and the size is set.
+        let result = unsafe {
+            if has_sound {
+                let _ = MessageBeep(MB_ICONWARNING);
+            }
+            let dialogue = TASKDIALOGCONFIG {
+                cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+                hwndParent: self.window.get(),
+                // Windows makes a sound of its own for its usual icons, but not
+                // for one that is supplied, even if it is the same.
+                dwFlags: TDF_USE_HICON_MAIN | TDF_ALLOW_DIALOG_CANCELLATION,
+                dwCommonButtons: TDCBF_YES_BUTTON | TDCBF_NO_BUTTON,
+                pszWindowTitle: pointer(&title),
+                pszContent: pointer(&question),
+                Anonymous1: TASKDIALOGCONFIG_0 {
+                    hMainIcon: LoadIconW(None, IDI_WARNING).unwrap_or_default(),
+                },
+                ..Default::default()
+            };
+            TaskDialogIndirect(&dialogue, Some(&mut answer), None, None)
         };
-        answer == IDYES
+        if let Err(error) = result {
+            // Without an answer, nothing is deleted.
+            log::write(&format!("Could not ask a question: {error}"));
+        }
+        answer == IDYES.0
     }
 
     /// Names what is about to be deleted, in the way that suits its number.

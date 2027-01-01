@@ -17,12 +17,13 @@ use windows::core::{w, PWSTR};
 use windows::Win32::Foundation::{NO_ERROR, POINT};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::{
-    RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CLASSES_ROOT,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
     RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY,
 };
 use windows::Win32::System::Threading::CREATE_NEW_CONSOLE;
 use windows::Win32::UI::Shell::{
-    AssocQueryStringW, IAssocHandler, SHAssocEnumHandlers, ShellExecuteW, ASSOCF_NONE,
+    AssocQueryStringW, IAssocHandler, SHAssocEnumHandlers, ShellExecuteW, ASSOCF_NONE, ASSOCSTR,
     ASSOCSTR_EXECUTABLE, ASSOCSTR_FRIENDLYAPPNAME, ASSOC_FILTER_RECOMMENDED,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -129,6 +130,61 @@ impl Lookup for Computer {
             .find(|path| path.file_name().is_some_and(|name| is_wanted(&name.to_string_lossy())))?;
         Some(found.to_string_lossy().into_owned())
     }
+
+    fn verbs(&self) -> Vec<String> {
+        let command =
+            |name: String| self.registry(&format!(r"SOFTWARE\Classes\*\shell\{name}\command"), "");
+        subkeys(r"*\shell").into_iter().filter_map(command).collect()
+    }
+
+    fn opener(&self, extension: &str) -> Option<String> {
+        association(extension, ASSOCSTR_EXECUTABLE)
+    }
+}
+
+/// Asks Windows something about the program that opens a type of file, given
+/// with its dot.
+fn association(extension: &str, question: ASSOCSTR) -> Option<String> {
+    let name = wide(extension);
+    let mut buffer = [0u16; 512];
+    let mut length = buffer.len() as u32;
+    let target = Some(PWSTR(buffer.as_mut_ptr()));
+    // SAFETY: the text and buffer are live, and the length is the buffer's.
+    unsafe {
+        AssocQueryStringW(ASSOCF_NONE, question, pointer(&name), w!("open"), target, &mut length)
+    }
+    .ok()
+    .ok()?;
+    let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(0);
+    Some(String::from_utf16_lossy(&buffer[..end])).filter(|text| !text.is_empty())
+}
+
+/// The names directly inside a registry key for all users and for this one.
+/// Windows combines the two in this part of the registry.
+fn subkeys(key: &str) -> Vec<String> {
+    let key = wide(key);
+    let mut names = Vec::new();
+    // SAFETY: the key is closed once, and the buffers are live.
+    unsafe {
+        let mut opened = HKEY::default();
+        if RegOpenKeyExW(HKEY_CLASSES_ROOT, pointer(&key), None, KEY_READ, &mut opened) != NO_ERROR
+        {
+            return names;
+        }
+        for position in 0.. {
+            let mut name = [0u16; 256];
+            let mut length = name.len() as u32;
+            let target = Some(PWSTR(name.as_mut_ptr()));
+            if RegEnumKeyExW(opened, position, target, &mut length, None, None, None, None)
+                != NO_ERROR
+            {
+                break;
+            }
+            names.push(String::from_utf16_lossy(&name[..length as usize]));
+        }
+        let _ = RegCloseKey(opened);
+    }
+    names
 }
 
 /// The settings, and the programs found by using them.
@@ -169,21 +225,9 @@ unsafe fn take_text(text: PWSTR) -> Option<String> {
 
 /// Lists the programs that can open a type of file, given with its dot.
 pub fn handlers_for(extension: &str) -> Handlers {
-    let name = wide(extension);
-    // SAFETY: the texts and buffers are live, and lengths match the buffers.
+    let query = |question| association(extension, question);
+    // SAFETY: COM is ready on this thread.
     unsafe {
-        let query = |kind| {
-            let mut buffer = [0u16; 512];
-            let mut length = buffer.len() as u32;
-            let target = Some(PWSTR(buffer.as_mut_ptr()));
-            AssocQueryStringW(ASSOCF_NONE, kind, pointer(&name), w!("open"), target, &mut length)
-                .is_ok()
-                .then(|| {
-                    let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(0);
-                    String::from_utf16_lossy(&buffer[..end])
-                })
-                .filter(|text| !text.is_empty())
-        };
         // With no program chosen, Windows gives the one that asks for one.
         // Programs open by themselves, not with another.
         let is_program =
@@ -384,6 +428,21 @@ impl App {
 
     pub fn handlers_found(&self, extension: String, handlers: Handlers) {
         self.external.handlers.borrow_mut().insert(extension, Some(handlers));
+    }
+
+    /// Windows opens some type of file with another program than before, so its
+    /// icon and menus may be different.
+    pub fn associations_changed(&self) {
+        self.types.forget();
+        self.icons.borrow_mut().clear();
+        self.external.handlers.borrow_mut().clear();
+        let locations: Vec<Location> = (0..2).filter_map(|side| self.location_of(side)).collect();
+        for entries in locations.iter().filter_map(|location| self.entries_of(location)) {
+            let files = entries.iter().filter(|entry| !entry.is_folder);
+            self.learn_handlers(files.map(|entry| entry.name.as_str()));
+        }
+        self.repaint_lists();
+        self.repaint_chrome();
     }
 
     /// The programs for the selected files, if they are all of one type.

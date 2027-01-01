@@ -83,6 +83,13 @@ impl Default for Icons {
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct Sounds {
+    /// Whether questions make a sound.
+    pub questions: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Settings {
     /// Where programs are, for those not found automatically.
     pub programs: BTreeMap<String, String>,
@@ -90,6 +97,7 @@ pub struct Settings {
     pub commands: BTreeMap<String, CustomCommand>,
     pub shell: Shell,
     pub icons: Icons,
+    pub sounds: Sounds,
 }
 
 /// Something wrong with the file.  Each part names what the user wrote.

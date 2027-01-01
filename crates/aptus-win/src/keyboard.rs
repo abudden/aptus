@@ -18,6 +18,7 @@ fn code_of(key: &str) -> Option<u16> {
         "Delete" => VK_DELETE.0,
         "Backspace" => VK_BACK.0,
         "Tab" => VK_TAB.0,
+        "Escape" => VK_ESCAPE.0,
         "Left" => VK_LEFT.0,
         "Right" => VK_RIGHT.0,
         "Up" => VK_UP.0,

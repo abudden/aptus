@@ -14,7 +14,7 @@ use windows::core::PWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Controls::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_UP};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_UP};
 use windows::Win32::UI::Shell::DefSubclassProc;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -23,7 +23,7 @@ use crate::drag::Spot;
 use crate::io::Job;
 use crate::shell;
 use crate::tree_view::Tree;
-use crate::win::{draw_text, send, HANDLED};
+use crate::win::{draw_text, position_of, send, HANDLED};
 
 /// The columns, with the order each one sorts by.
 pub const COLUMNS: [(Text, SortKey); 4] = [
@@ -43,6 +43,8 @@ pub struct Side {
     shown: RefCell<Shown>,
     /// Set while the selection is being changed by the program, not the user.
     is_updating: Cell<bool>,
+    /// Set while the right button is down beside a name.
+    is_blank_click: Cell<bool>,
     /// The width of the list when its columns were last fitted to it.
     pub width: Cell<i32>,
 }
@@ -254,6 +256,41 @@ impl App {
             self.add_row_state(list, row, LVIS_SELECTED.0 | LVIS_FOCUSED.0);
             send(list, LVM_ENSUREVISIBLE, row, 0);
         }
+    }
+
+    /// Selects nothing on one side.
+    fn select_none_of(&self, index: usize) {
+        self.set_row_state(self.sides[index].list.get(), usize::MAX, 0);
+    }
+
+    /// Whether a point in a list is on the row of a file that is not selected,
+    /// but to the right of its name.
+    ///
+    /// Right-clicking there opens the menu of the folder, which would be hard
+    /// to reach in a full list otherwise.
+    pub fn is_beside_name(&self, index: usize, point: POINT) -> bool {
+        let list = self.sides[index].list.get();
+        let (entry, folder) = {
+            let mut hit = LVHITTESTINFO { pt: point, ..Default::default() };
+            let row = send(list, LVM_HITTEST, 0, &mut hit as *mut _ as isize);
+            let shown = self.sides[index].shown.borrow();
+            let is_details = shown.view == View::Details;
+            let Some(row) = usize::try_from(row).ok().filter(|_| is_details) else {
+                return false;
+            };
+            if send(list, LVM_GETITEMSTATE, row, LVIS_SELECTED.0 as isize) != 0 {
+                return false;
+            }
+            (shown.files.entry_at(row).cloned(), shown.location.clone())
+        };
+        let Some((entry, folder)) = entry.zip(folder) else {
+            return false;
+        };
+        let name = self.cell_text(index, &folder, &entry, NAME_COLUMN);
+        // The list may have been scrolled sideways.
+        let mut area = RECT { left: LVIR_LABEL as i32, ..Default::default() };
+        send(list, LVM_GETITEMRECT, 0, &mut area as *mut _ as isize);
+        point.x > (area.left + self.text_width(&name) + self.scale(12))
     }
 
     pub fn select_all(&self) {
@@ -814,6 +851,20 @@ pub unsafe extern "system" fn list_procedure(
         return DefSubclassProc(window, message, wparam, lparam);
     };
     match message {
+        WM_RBUTTONDOWN if app.is_beside_name(index, position_of(lparam)) => {
+            // Act as though the click were below the files, by leaving the
+            // control out of it.
+            app.sides[index].is_blank_click.set(true);
+            let _ = SetFocus(Some(window));
+            app.select_none_of(index);
+            return HANDLED;
+        }
+        WM_RBUTTONUP if app.sides[index].is_blank_click.take() => {
+            let mut position = position_of(lparam);
+            let _ = ClientToScreen(window, &mut position);
+            app.list_menu(index, position);
+            return HANDLED;
+        }
         WM_NOTIFY => {
             let header = &*(lparam.0 as *const NMHDR);
             if header.code == NM_CUSTOMDRAW {

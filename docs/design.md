@@ -162,11 +162,21 @@ These were proposed in the requirements review and stand unless the owner object
 
 ### Other programs
 
+- Vim is often installed in an unusual folder, so it is also found through whatever it has registered: its "Edit with Vim" extension, its entry in "Open with", a command on the menu of all files, or being the program that opens text files.
+- Windows sends a message when a type of file is given to another program.  Aptus then forgets the icons, type names and "Open with" lists that it has collected, and asks again.
 - Programs are found by reading the registry and looking in the usual folders, on a background thread after starting and whenever `aptus.toml` changes.  Menus only use the results.  The rules are in the core (`programs`), and are tested against imaginary computers.
 - The programs that open each type of file are looked up when a folder containing that type is first shown.  If a menu is opened sooner, it just says "Open".
 - Files are always passed to other programs as full paths and as separate arguments, never through a command interpreter, so unusual names cannot be mistaken for options or commands.
 - 7-Zip gets very long selections through a temporary list file, because Windows limits the length of a command line.
 - Properties, "Open with" and "Show more options" can load other vendors' extensions, so they run in the helper.
+
+### Questions and sounds
+
+**Chosen:** questions use a task dialogue with an icon that Aptus supplies, and `MessageBeep` only if sounds are wanted.  A message box with a warning icon always makes a sound.  Without the icon it would be silent, but would no longer look like a warning.
+
+### Right-clicking in a full folder
+
+**Chosen:** right-clicking to the right of a name acts on the folder, unless that file is selected.  Otherwise a folder that fills its list would have nowhere to click.  Left-clicking anywhere on a row still selects the file, which is an easy target.  The alternative was to select only when a name is clicked, which would make selecting harder.
 
 ## 8. Building and testing
 

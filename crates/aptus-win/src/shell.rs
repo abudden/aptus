@@ -2,11 +2,11 @@
 
 use aptus_core::file_list::Entry;
 use aptus_core::location::Location;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::{Interface, Result, PCWSTR};
-use windows::Win32::Foundation::{FILETIME, NO_ERROR, SYSTEMTIME};
+use windows::Win32::Foundation::{FILETIME, HWND, NO_ERROR, SYSTEMTIME};
 use windows::Win32::Globalization::{
     GetDateFormatEx, GetTimeFormatEx, DATE_SHORTDATE, TIME_NOSECONDS,
 };
@@ -20,8 +20,9 @@ use windows::Win32::System::Time::FileTimeToSystemTime;
 use windows::Win32::UI::Controls::{IImageList, HIMAGELIST};
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
-    FOLDERID_Videos, SHGetFileInfoW, SHGetImageList, SHGetKnownFolderPath, SHQueryRecycleBinW,
-    KF_FLAG_DONT_VERIFY, SHFILEINFOW, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_TYPENAME,
+    FOLDERID_Videos, SHCNRF_ShellLevel, SHChangeNotifyEntry, SHChangeNotifyRegister,
+    SHGetFileInfoW, SHGetImageList, SHGetKnownFolderPath, SHQueryRecycleBinW, KF_FLAG_DONT_VERIFY,
+    SHCNE_ASSOCCHANGED, SHFILEINFOW, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_TYPENAME,
     SHGFI_USEFILEATTRIBUTES, SHIL_EXTRALARGE, SHQUERYRBINFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
@@ -45,6 +46,8 @@ pub struct TypeInfo {
 #[derive(Default)]
 pub struct TypeCache {
     known: RefCell<HashMap<(bool, String), TypeInfo>>,
+    /// How many times everything has been forgotten, for the self-test.
+    pub times_forgotten: Cell<u32>,
 }
 
 impl TypeCache {
@@ -56,6 +59,12 @@ impl TypeCache {
         let info = look_up(entry.is_folder, &key.1).0;
         self.known.borrow_mut().insert(key, info.clone());
         info
+    }
+
+    /// Forgets everything, so that changes in Windows are noticed.
+    pub fn forget(&self) {
+        self.known.borrow_mut().clear();
+        self.times_forgotten.set(self.times_forgotten.get() + 1);
     }
 
     /// The width and height of the icons.
@@ -220,6 +229,22 @@ pub fn recycle_bin_count(folder: &Location) -> Option<i64> {
     // SAFETY: the text and structure are live, and the size is set.
     unsafe { SHQueryRecycleBinW(pointer(&top), &mut information) }.ok()?;
     Some(information.i64NumItems)
+}
+
+/// Asks Windows to send a message whenever a type of file is given to another
+/// program.
+pub fn watch_associations(window: HWND, message: u32) {
+    // No identifier means the desktop, which contains everything.
+    let everything = SHChangeNotifyEntry { pidl: std::ptr::null_mut(), fRecursive: true.into() };
+    let events = SHCNE_ASSOCCHANGED.0 as i32;
+    // SAFETY: the entry is live during the call.  Windows stops by itself when
+    // the window is destroyed.
+    let result = unsafe {
+        SHChangeNotifyRegister(window, SHCNRF_ShellLevel, events, message, 1, &everything)
+    };
+    if result == 0 {
+        crate::log::write("Changes to the programs that open files will not be noticed");
+    }
 }
 
 fn volume_name(path: &str) -> Option<String> {

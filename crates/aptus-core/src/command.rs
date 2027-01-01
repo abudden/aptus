@@ -30,7 +30,7 @@ define_commands! {
     CloseTab => "close-tab", ["Ctrl+W"];
     UndoCloseTab => "undo-close-tab", ["Ctrl+Shift+W", "Ctrl+Shift+T"];
     RenameTab => "rename-tab", [];
-    LockTab => "lock-tab", ["Ctrl+L"];
+    LockTab => "lock-tab", [];
     NextTab => "next-tab", ["Ctrl+Tab"];
     PreviousTab => "previous-tab", ["Ctrl+Shift+Tab"];
     OpenInExplorer => "open-in-explorer", [];
@@ -39,7 +39,7 @@ define_commands! {
     Forward => "forward", ["Alt+Right"];
     Up => "up", ["Alt+Up"];
     Refresh => "refresh", ["F5"];
-    EditAddress => "edit-address", ["Alt+D", "Ctrl+E"];
+    EditAddress => "edit-address", ["Ctrl+L", "Alt+D", "Ctrl+E"];
     Filter => "filter", ["Ctrl+F"];
     Undo => "undo", ["Ctrl+Z"];
     Cut => "cut", ["Ctrl+X"];
@@ -51,6 +51,7 @@ define_commands! {
     NewFolder => "new-folder", ["Ctrl+Shift+N"];
     NewTextFile => "new-text-file", ["Ctrl+N"];
     SelectAll => "select-all", ["Ctrl+A"];
+    SelectNone => "select-none", ["Escape"];
     SplitView => "split-view", ["F8"];
     OtherSide => "other-side", ["F6"];
     ViewDetails => "view-details", [];

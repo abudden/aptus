@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, GetWindow, PostMessageW, SetTimer, GW_CHILD, WM_KEYDOWN, WM_SETTEXT,
 };
@@ -124,6 +125,20 @@ const CHECKS: &[Check] = &[
             let selected = app.selection();
             is_at(app, folder, "files") && (selected.len() == 1) && (selected[0].1.name == "sub")
         },
+    },
+    Check {
+        name: "selects nothing",
+        act: |app, _| app.run(Command::SelectNone),
+        expect: |app, _| app.selection().is_empty(),
+    },
+    Check {
+        name: "notices that a type of file has another program",
+        act: |app, _| {
+            app.types.times_forgotten.set(0);
+            // SAFETY: the call has no memory safety requirements.
+            unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+        },
+        expect: |app, _| app.types.times_forgotten.get() > 0,
     },
     Check {
         name: "goes back",
