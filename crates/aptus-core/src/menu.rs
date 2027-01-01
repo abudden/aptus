@@ -233,6 +233,8 @@ pub struct Context<'a> {
     /// The file remembered for comparing.
     pub left: Option<&'a Location>,
     pub is_available: &'a dyn Fn(Program) -> bool,
+    /// Whether this is on a phone, where many commands cannot work.
+    pub is_on_phone: bool,
 }
 
 impl Context<'_> {
@@ -265,11 +267,15 @@ impl Context<'_> {
             "view" => return Some(view()),
             "sort-by" => return Some(sort_by()),
             "group-by" => return Some(group_by()),
+            "open-with" | "7-zip" if self.is_on_phone => return None,
             "open-with" => return self.open_with(),
             "7-zip" => return self.seven_zip().filter(|_| !self.items.iter().any(is_drive)),
             _ => {}
         }
         if let Some(custom) = self.settings.commands.get(id) {
+            if self.is_on_phone {
+                return None;
+            }
             return Some(MenuItem::Named(custom.name.clone(), Action::Custom(id.to_string())));
         }
         let command = Command::from_id(id).filter(|command| self.applies(*command))?;
@@ -291,6 +297,9 @@ impl Context<'_> {
 
     /// Whether a command makes sense for the selection.
     fn applies(&self, command: Command) -> bool {
+        if self.is_on_phone && command.needs_path() {
+            return false;
+        }
         if command.program().is_some_and(|program| !(self.is_available)(program)) {
             return false;
         }
@@ -394,6 +403,7 @@ mod tests {
         settings: Settings,
         handlers: Vec<Handler>,
         missing: Vec<Program>,
+        is_on_phone: bool,
     }
 
     /// Names ending in `\` are folders.
@@ -407,6 +417,7 @@ mod tests {
             settings: Settings::default(),
             handlers: vec![Handler { name: "Notepad".to_string(), id: "np".to_string() }],
             missing: vec![],
+            is_on_phone: false,
         }
     }
 
@@ -432,6 +443,7 @@ mod tests {
                 usual_handler: (self.items.len() == 1).then_some("Notepad"),
                 left: self.left.as_ref(),
                 is_available: &|program| !self.missing.contains(&program),
+                is_on_phone: self.is_on_phone,
             };
             names(&context.menu())
         }
@@ -451,6 +463,14 @@ mod tests {
         assert!(example.has(archive), "{menu:?}");
         assert!(example.has("edit-with-vim") && example.has("select-left"));
         assert!((!example.has("compare-selected")) && (!example.has("cmder-here")));
+    }
+
+    #[test]
+    fn a_file_on_a_phone() {
+        let example = Example { is_on_phone: true, ..selecting(&["photo.jpg"]) };
+        let expected =
+            ["Open with Notepad", "-", "copy", "paste", "-", "delete", "delete-permanently"];
+        assert_eq!(example.menu(), expected);
     }
 
     #[test]

@@ -160,7 +160,13 @@ impl App {
                 self.tell(self.translations.format(Text::StatusHelperProblem, &values));
             }
             // These come from a process of their own.
-            Some(Event::OverlayIcons { .. } | Event::Overlays { .. }) => {}
+            Some(
+                Event::OverlayIcons { .. }
+                | Event::Overlays { .. }
+                | Event::Phones { .. }
+                | Event::PhoneFolder { .. }
+                | Event::PhoneFailed { .. },
+            ) => {}
             None => self.replace_helper("exited unexpectedly"),
         }
     }

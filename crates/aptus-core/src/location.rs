@@ -1,5 +1,6 @@
 //! Places that a tab can show.
 
+use crate::phone;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
@@ -9,14 +10,16 @@ const THIS_PC: &str = "this-pc:";
 
 /// A place that can be shown in a tab or in the directory tree.
 ///
-/// Code outside this module should not assume that a location is a path:
-/// connected devices, such as phones, will be a further kind.
+/// Code outside this module should not assume that a location is a path, as
+/// phones do not have them.
 #[derive(Clone, Debug)]
 pub enum Location {
     /// The list of drives.
     ThisPc,
     /// A folder, in the standard form made by [`crate::windows_path`].
     Path(String),
+    /// A phone, or something on one, in the form described in [`crate::phone`].
+    Phone(String),
 }
 
 impl Location {
@@ -24,17 +27,39 @@ impl Location {
         Location::Path(text.into())
     }
 
+    /// Understands the text of any kind of location, as given by `text`.
+    pub fn from_text(text: &str) -> Location {
+        if text == THIS_PC {
+            Location::ThisPc
+        } else if phone::is_on_phone(text) {
+            Location::Phone(text.trim_end_matches('\\').to_string())
+        } else {
+            Location::Path(text.to_string())
+        }
+    }
+
+    pub fn is_on_phone(&self) -> bool {
+        matches!(self, Location::Phone(_))
+    }
+
     /// The path, if this location has one.
     pub fn as_path(&self) -> Option<&str> {
         match self {
-            Location::ThisPc => None,
+            Location::ThisPc | Location::Phone(_) => None,
             Location::Path(path) => Some(path),
         }
     }
 
     /// The place one level up, or `None` at the very top.
     pub fn parent(&self) -> Option<Location> {
-        let path = self.as_path()?;
+        let path = match self {
+            Location::ThisPc => return None,
+            Location::Phone(place) => {
+                let parent = place.rsplit_once('\\').map(|(parent, _)| parent.to_string());
+                return Some(parent.map_or(Location::ThisPc, Location::Phone));
+            }
+            Location::Path(path) => path,
+        };
         if is_top(path) {
             return Some(Location::ThisPc);
         }
@@ -45,6 +70,14 @@ impl Location {
         Some(Location::Path(if is_drive { format!("{parent}\\") } else { parent.to_string() }))
     }
 
+    /// Whether this is a whole drive or phone, or all of a phone's storage.
+    /// These must never be deleted.
+    pub fn is_whole_device(&self) -> bool {
+        // On a phone, the storage is one level below the phone itself.
+        let depth = if self.is_on_phone() { 2 } else { 1 };
+        self.ancestors().len() <= depth
+    }
+
     /// Every place above this one, nearest first.
     pub fn ancestors(&self) -> Vec<Location> {
         std::iter::successors(self.parent(), Location::parent).collect()
@@ -53,8 +86,9 @@ impl Location {
     /// A folder directly inside this one.
     pub fn child(&self, name: &str) -> Location {
         match self {
-            // The "names" inside This PC are the drives' own paths.
-            Location::ThisPc => Location::Path(name.to_string()),
+            // The "names" inside This PC are the drives' and phones' own.
+            Location::ThisPc => Location::from_text(name),
+            Location::Phone(place) => Location::Phone(format!("{place}\\{name}")),
             Location::Path(path) if path.ends_with('\\') => Location::Path(format!("{path}{name}")),
             Location::Path(path) => Location::Path(format!("{path}\\{name}")),
         }
@@ -63,10 +97,12 @@ impl Location {
     /// The last part of the path, or the whole of it at the top of a drive or
     /// share.  `None` for places whose name needs translating.
     pub fn name(&self) -> Option<&str> {
-        let path = self.as_path()?;
-        if is_top(path) {
-            return Some(path);
-        }
+        let path = match self {
+            Location::ThisPc => return None,
+            Location::Phone(place) => place.get(phone::PREFIX.len()..)?,
+            Location::Path(path) if is_top(path) => return Some(path),
+            Location::Path(path) => path,
+        };
         path.rsplit('\\').next()
     }
 
@@ -77,11 +113,9 @@ impl Location {
         (letters.next() == Some(':')).then_some(letter.to_ascii_uppercase())
     }
 
-    /// The drive or network share, used to keep slow ones apart.
+    /// The drive, network share or phone, used to keep slow ones apart.
     pub fn root(&self) -> String {
-        let Some(path) = self.as_path() else {
-            return THIS_PC.to_string();
-        };
+        let path = self.text();
         let parts = if path.starts_with(r"\\") { 4 } else { 1 };
         path.split('\\').take(parts).collect::<Vec<_>>().join("\\").to_lowercase()
     }
@@ -100,13 +134,16 @@ impl Location {
             return None;
         }
         // Rebuild the path from the names below the renamed folder.
-        let path = self.as_path()?;
-        let below: Vec<&str> = path.rsplit('\\').take(depth).collect();
+        let below: Vec<&str> = self.text().rsplit('\\').take(depth).collect();
         Some(below.into_iter().rev().fold(to.clone(), |place, name| place.child(name)))
     }
 
-    fn text(&self) -> &str {
-        self.as_path().unwrap_or(THIS_PC)
+    /// The location as text, for saving it or passing it to another process.
+    pub fn text(&self) -> &str {
+        match self {
+            Location::ThisPc => THIS_PC,
+            Location::Path(text) | Location::Phone(text) => text,
+        }
     }
 
     fn folded(&self) -> impl Iterator<Item = char> + '_ {
@@ -157,8 +194,7 @@ impl Serialize for Location {
 
 impl<'de> Deserialize<'de> for Location {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Location, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        Ok(if text == THIS_PC { Location::ThisPc } else { Location::Path(text) })
+        Ok(Location::from_text(&String::deserialize(deserializer)?))
     }
 }
 
@@ -186,6 +222,24 @@ mod tests {
         assert_eq!(at(r"C:\a\b").name(), Some("b"));
         assert_eq!(at(r"C:\").name(), Some(r"C:\"));
         assert_eq!(at(r"\\server\share").name(), Some(r"\\server\share"));
+    }
+
+    #[test]
+    fn places_on_a_phone() {
+        let phone = Location::from_text(r"phone:Pixel 8\");
+        let folder = phone.child("Internal storage").child("DCIM");
+        assert_eq!(folder.text(), r"phone:Pixel 8\Internal storage\DCIM");
+        assert_eq!(Location::from_text(folder.text()), folder);
+        assert_eq!((folder.as_path(), folder.name()), (None, Some("DCIM")));
+        assert_eq!(phone.name(), Some("Pixel 8"));
+        let above = [phone.child("Internal storage"), phone.clone(), Location::ThisPc];
+        assert_eq!(folder.ancestors(), above);
+        assert_eq!(Location::ThisPc.child("phone:Pixel 8"), phone);
+        assert_eq!((folder.root().as_str(), folder.drive_letter()), ("phone:pixel 8", None));
+        assert!((!folder.is_whole_device()) && phone.is_whole_device());
+        assert!(phone.child("Internal storage").is_whole_device());
+        assert!(at(r"C:\").is_whole_device() && (!at(r"C:\a").is_whole_device()));
+        assert!(folder.is_on_phone() && folder.is_within(&phone));
     }
 
     #[test]

@@ -6,7 +6,8 @@
 //! fields separated by tabs.  Windows forbids tabs and line breaks in file
 //! names, so no escaping is needed; names containing them are refused.
 
-use std::time::Duration;
+use crate::file_list::Entry;
+use std::time::{Duration, UNIX_EPOCH};
 
 /// A request from Aptus to the helper.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +28,11 @@ pub enum Request {
     /// Ask which files have a picture over their icon.  This goes to a process
     /// of its own.
     FindOverlays { paths: Vec<String> },
+    /// List the phones that are connected.  This and the next go to a process
+    /// of their own.
+    FindPhones,
+    /// List a folder on a phone, given the text of its location.
+    ReadPhone { place: String },
     /// Crash deliberately, to demonstrate recovery.
     Crash,
     /// Stop responding deliberately, to demonstrate recovery.
@@ -43,9 +49,24 @@ pub enum Event {
     /// The menu has closed, whether or not anything was chosen.
     MenuClosed,
     /// The pictures that can go over icons, as a file and a position in it.
-    OverlayIcons { icons: Vec<(String, i32)> },
+    OverlayIcons {
+        icons: Vec<(String, i32)>,
+    },
     /// Which picture each file has, if any, as a position in the list above.
-    Overlays { found: Vec<(String, Option<usize>)> },
+    Overlays {
+        found: Vec<(String, Option<usize>)>,
+    },
+    Phones {
+        names: Vec<String>,
+    },
+    PhoneFolder {
+        entries: Vec<Entry>,
+    },
+    /// A folder on a phone could not be read.
+    PhoneFailed {
+        /// Whether the phone is there, but the folder is not.
+        is_missing: bool,
+    },
     /// Something went wrong, described in English for the log.
     Failed(String),
 }
@@ -68,6 +89,8 @@ impl Request {
             Request::ChooseProgram { path } => ("choose".to_string(), std::slice::from_ref(path)),
             Request::Properties { paths } => ("properties".to_string(), paths),
             Request::FindOverlays { paths } => ("overlays".to_string(), paths),
+            Request::FindPhones => return Some("phones".to_string()),
+            Request::ReadPhone { place } => ("read-phone".to_string(), std::slice::from_ref(place)),
             Request::Crash => return Some("crash".to_string()),
             Request::Hang => return Some("hang".to_string()),
         };
@@ -102,11 +125,39 @@ impl Request {
             }
             ["properties", paths @ ..] => Some(Request::Properties { paths: all(paths)? }),
             ["overlays", paths @ ..] => Some(Request::FindOverlays { paths: all(paths)? }),
+            ["phones"] => Some(Request::FindPhones),
+            ["read-phone", place] if (!place.is_empty()) => {
+                Some(Request::ReadPhone { place: place.to_string() })
+            }
             ["crash"] => Some(Request::Crash),
             ["hang"] => Some(Request::Hang),
             _ => None,
         }
     }
+}
+
+/// Writes an entry as four fields: letters that describe it, the size, the
+/// time in seconds since 1970, and the name.
+fn encode_entry(entry: &Entry) -> String {
+    let folder = if entry.is_folder { "d" } else { "-" };
+    let hidden = if entry.hidden { "h" } else { "-" };
+    let since = entry.modified.and_then(|time| time.duration_since(UNIX_EPOCH).ok());
+    let time = since.map_or("-".to_string(), |since| since.as_secs().to_string());
+    format!("\t{folder}{hidden}\t{}\t{time}\t{}", entry.size, entry.name)
+}
+
+fn decode_entry([letters, size, time, name]: &[&str; 4]) -> Option<Entry> {
+    let modified = match *time {
+        "-" => None,
+        time => UNIX_EPOCH.checked_add(Duration::from_secs(time.parse().ok()?)),
+    };
+    Some(Entry {
+        name: name.to_string(),
+        is_folder: letters.starts_with('d'),
+        size: size.parse().ok()?,
+        modified,
+        hidden: letters.ends_with('h'),
+    })
 }
 
 impl Event {
@@ -126,6 +177,16 @@ impl Event {
                 };
                 format!("overlays{}", found.iter().map(pair).collect::<String>())
             }
+            Event::Phones { names } => {
+                format!(
+                    "phones{}",
+                    names.iter().map(|name| format!("\t{name}")).collect::<String>()
+                )
+            }
+            Event::PhoneFolder { entries } => {
+                format!("folder{}", entries.iter().map(encode_entry).collect::<String>())
+            }
+            Event::PhoneFailed { is_missing } => format!("folder-failed\t{is_missing}"),
             // An error message is free text, so make it fit on one line.
             Event::Failed(reason) => {
                 format!("failed\t{}", reason.replace(['\t', '\r', '\n'], " "))
@@ -165,6 +226,19 @@ impl Event {
                 let found = pairs.iter().map(pair).collect::<Option<Vec<_>>>()?;
                 Some(Event::Overlays { found })
             }
+            ["phones", names @ ..] => {
+                Some(Event::Phones { names: names.iter().map(|name| name.to_string()).collect() })
+            }
+            ["folder", fields @ ..] => {
+                let (entries, []) = fields.as_chunks::<4>() else {
+                    return None;
+                };
+                let entries = entries.iter().map(decode_entry).collect::<Option<Vec<_>>>()?;
+                Some(Event::PhoneFolder { entries })
+            }
+            ["folder-failed", is_missing] => {
+                Some(Event::PhoneFailed { is_missing: is_missing.parse().ok()? })
+            }
             ["failed", reason] => Some(Event::Failed(reason.to_string())),
             _ => None,
         }
@@ -193,6 +267,8 @@ mod tests {
             Request::Properties { paths: vec!["x".to_string(), "y".to_string()] },
             Request::Open { path: r"\\server\share\x".to_string() },
             Request::FindOverlays { paths: vec!["x".to_string(), "y".to_string()] },
+            Request::FindPhones,
+            Request::ReadPhone { place: r"phone:P\a b".to_string() },
             Request::Crash,
             Request::Hang,
         ];
@@ -211,6 +287,21 @@ mod tests {
             Event::OverlayIcons { icons: vec![] },
             Event::OverlayIcons { icons: vec![(r"C:\a b.ico".to_string(), -3)] },
             Event::Overlays { found: vec![("x".to_string(), None), ("y".to_string(), Some(2))] },
+            Event::Phones { names: vec!["Pixel".to_string(), "A b".to_string()] },
+            Event::PhoneFolder { entries: vec![] },
+            Event::PhoneFolder {
+                entries: vec![
+                    Entry { name: "DCIM".to_string(), is_folder: true, ..Entry::default() },
+                    Entry {
+                        name: "a b.jpg".to_string(),
+                        size: 5_000_000_000,
+                        modified: Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+                        hidden: true,
+                        ..Entry::default()
+                    },
+                ],
+            },
+            Event::PhoneFailed { is_missing: true },
         ];
         for event in events {
             assert_eq!(Event::decode(&event.encode()), Some(event));

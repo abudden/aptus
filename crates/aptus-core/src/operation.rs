@@ -13,7 +13,8 @@ pub struct Change {
     pub to: String,
 }
 
-/// Something to be done to files or folders, given by their paths.
+/// Something to be done to files or folders, given by their paths, or by the
+/// text of their locations if they are on a phone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operation {
     /// Copies into a folder.
@@ -119,11 +120,11 @@ impl Operation {
 
     /// The folders whose contents this may change.
     pub fn folders(&self) -> Vec<Location> {
-        let parent = |path: &String| Location::path(path.as_str()).parent();
+        let parent = |path: &String| Location::from_text(path).parent();
         let mut folders: Vec<Location> = match self {
-            Operation::Copy { folder, .. } => vec![Location::path(folder.as_str())],
+            Operation::Copy { folder, .. } => vec![Location::from_text(folder)],
             Operation::Move { items, folder } => {
-                items.iter().filter_map(parent).chain([Location::path(folder.as_str())]).collect()
+                items.iter().filter_map(parent).chain([Location::from_text(folder)]).collect()
             }
             Operation::Recycle { items } | Operation::Delete { items } => {
                 items.iter().filter_map(parent).collect()
@@ -194,7 +195,10 @@ impl Done {
     /// Works out what can be undone after an operation, if anything.
     pub fn after(operation: &Operation, outcome: &Outcome) -> Option<Done> {
         let changes = outcome.changes.clone();
-        if changes.is_empty() {
+        // Nothing on a phone can be recycled, and undoing never deletes.
+        let is_on_phone =
+            changes.iter().any(|change| Location::from_text(&change.to).is_on_phone());
+        if changes.is_empty() || is_on_phone {
             return None;
         }
         match operation {
@@ -243,8 +247,14 @@ pub fn drop_effect(
     control: bool,
     shift: bool,
 ) -> Option<Effect> {
-    if items.is_empty() || folder.as_path().is_none() {
+    let is_from_phone = items.iter().any(Location::is_on_phone);
+    if items.is_empty() || (*folder == Location::ThisPc) {
         return None;
+    }
+    if is_from_phone || folder.is_on_phone() {
+        // Windows cannot copy from one place on a phone to another.  Moving is
+        // not offered, as a lost connection part of the way could lose files.
+        return (is_from_phone != folder.is_on_phone()).then_some(Effect::Copy);
     }
     if items.iter().any(|item| folder.is_within(item)) {
         return None;
@@ -308,6 +318,27 @@ mod tests {
 
     fn lines(text: &str) -> Vec<String> {
         text.lines().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn phones_only_copy_and_are_never_undone() {
+        let (file, photo) = (Location::path(r"C:\a.txt"), Location::from_text(r"phone:P\S\a.jpg"));
+        let (disk, storage) = (Location::path(r"C:\b"), Location::from_text(r"phone:P\S"));
+        let effect = |item: &Location, folder: &Location, shift: bool| {
+            drop_effect(std::slice::from_ref(item), folder, false, shift)
+        };
+        assert_eq!(effect(&file, &storage, true), Some(Effect::Copy));
+        assert_eq!(effect(&photo, &disk, true), Some(Effect::Copy));
+        assert_eq!(effect(&photo, &storage.child("other"), false), None);
+        let operation =
+            Operation::Copy { items: vec![file.text().into()], folder: storage.text().into() };
+        assert_eq!(
+            Operation::decode(&lines(&operation.encode().unwrap())),
+            Some(operation.clone())
+        );
+        let change = Change { from: file.text().into(), to: storage.child("a.txt").text().into() };
+        let outcome = Outcome { changes: vec![change], failure: None };
+        assert_eq!(Done::after(&operation, &outcome), None);
     }
 
     #[test]

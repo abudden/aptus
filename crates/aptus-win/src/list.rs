@@ -177,7 +177,7 @@ impl App {
             let row_of = |name: &String| {
                 // Drives are remembered by path after going up from one.
                 let drive =
-                    is_this_pc.then(|| self.drive_name(&Location::path(name.as_str()))).flatten();
+                    is_this_pc.then(|| self.drive_name(&Location::from_text(name))).flatten();
                 shown.files.row_of(drive.as_ref().unwrap_or(name))
             };
             // Looking up very many names one at a time would be slow.

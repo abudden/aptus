@@ -39,8 +39,11 @@ Aptus and its helper exchange single lines of text through the helper's standard
 
 **What follows:**
 
-- Everything outside the `location` module treats a location as opaque from M1, so that phones can be added in M4 as a further kind.  "This PC", the list of drives, is already a location without a path.
-- Phones are accessed through the helper process, because device drivers can be slow or hang.
+- Everything outside the `location` module treats a location as opaque.  "This PC", the list of drives, is another location without a path.
+- Phones are accessed through a process of their own, because device drivers can be slow or hang.  Sharing the helper used for menus would mean that a slow phone could hold up a menu.  If the process does not answer within 60 seconds, it is replaced.
+- Places on a phone are identified by the names that people see, starting with that of the phone.  Windows' own identifiers are long, meaningless, and can change when the phone is connected again.  If a folder on a phone holds two items of the same name, neither can be used, rather than risk using the wrong one.
+- Windows' own file operations copy and delete, showing their usual progress.  Moving is not offered, as a lost connection could lose files.
+- Items on a phone have no form that Aptus can give to other programs, so they can be dropped or pasted only in Aptus.
 - A disconnected phone behaves like an unavailable network drive: the tab waits for it.
 - Opening a file on a phone first copies it to a temporary folder.  Edits to that copy are not sent back, and Aptus must say so.
 - Commands that need a real path (terminals, Vim, 7-Zip, Beyond Compare, Copy as path) are omitted on phones.
@@ -78,7 +81,7 @@ Aptus and its helper exchange single lines of text through the helper's standard
 
 Tabs are saved shortly after each change, by writing a new file and swapping it into place, with the previous copy kept (see [files.md](files.md)).  A crash should lose at most about a second of changes.
 
-Overlays are requested from the helper after a folder is displayed and drawn when they arrive.  They are optional: if they compromise speed or stability, they are dropped.
+Overlays are requested from a separate process after a folder is displayed and drawn when they arrive.  They are optional: if they compromise speed or stability, they are dropped.
 
 ### Noticing changes
 
@@ -245,4 +248,4 @@ Each is one or more pull requests, linked to an issue.
 | **M4 Refinement** | Split view, locked and renamed tabs, Favourites, pinned folders, large icons, grouping, path completion, address bar commands, dark mode, then phone browsing, overlays and the filter box | All the requirements are met |
 | **M5 Linux** | Choose a toolkit and build the front end on the existing core | To be decided |
 
-M0 is complete.  The code for M1 to M3 is complete, and M4 is in progress, but has only been tested under Wine, which lacks the newer of Windows' two interfaces for file operations.  That part therefore needs particular attention on a Windows PC.
+M0 is complete.  The code for M1 to M4 is written, but has only been tested under Wine.  Wine lacks the newer of Windows' two interfaces for file operations, and has no real phones or overlay extensions, so those parts need particular attention on a Windows PC.

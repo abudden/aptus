@@ -128,6 +128,25 @@ impl Command {
         }
     }
 
+    /// Whether this needs files with real paths, which those on a phone lack.
+    pub fn needs_path(self) -> bool {
+        let is_direct = matches!(
+            self,
+            Command::Cut
+                | Command::CopyAsPath
+                | Command::Rename
+                | Command::NewFolder
+                | Command::NewTextFile
+                | Command::NewShortcut
+                | Command::CreateShortcut
+                | Command::Properties
+                | Command::ShowMoreOptions
+                | Command::ChooseProgram
+                | Command::OpenInExplorer
+        );
+        is_direct || self.program().is_some()
+    }
+
     pub fn from_id(id: &str) -> Option<Command> {
         Command::ALL.iter().copied().find(|command| command.id() == id)
     }

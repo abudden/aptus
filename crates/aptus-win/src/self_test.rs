@@ -710,6 +710,105 @@ const CHECKS: &[Check] = &[
         },
     },
     Check {
+        name: "lists phones with the drives",
+        act: |app, _| app.navigate(Location::ThisPc),
+        expect: |app, _| names(app).contains(&"Test phone".to_string()),
+    },
+    Check {
+        name: "looks inside a phone",
+        act: |app, _| {
+            let phone = Location::from_text(r"phone:Test phone\Storage");
+            app.navigate(phone);
+        },
+        expect: |app, _| names(app) == ["DCIM", "photo.txt"],
+    },
+    Check {
+        name: "offers only what works on a phone",
+        act: |app, _| app.select_names(&["photo.txt"]),
+        expect: |app, _| {
+            let is_possible = |command: Command| app.command_state(command).is_enabled;
+            is_possible(Command::Copy)
+                && is_possible(Command::Delete)
+                && (!is_possible(Command::Cut))
+                && (!is_possible(Command::Rename))
+                && (!is_possible(Command::NewFolder))
+        },
+    },
+    Check {
+        name: "copies from a phone",
+        act: |app, folder| {
+            app.run(Command::Copy);
+            app.navigate(at(folder, "live"));
+            app.run(Command::Paste);
+        },
+        expect: |app, folder| {
+            let copy = folder.join(r"live\photo.txt");
+            fs::read_to_string(copy).is_ok_and(|text| text == "a photo")
+                && names(app).contains(&"photo.txt".to_string())
+        },
+    },
+    Check {
+        name: "copies to a phone, even if the file was cut",
+        act: |app, _| {
+            app.select_names(&["new.txt"]);
+            app.run(Command::Cut);
+            app.navigate(Location::from_text(r"phone:Test phone\Storage\DCIM"));
+            app.run(Command::Paste);
+        },
+        expect: |app, folder| (names(app) == ["new.txt"]) && folder.join(r"live\new.txt").exists(),
+    },
+    Check {
+        name: "never deletes the whole storage of a phone",
+        act: |app, _| {
+            app.operations.answer.set(Some(true));
+            app.operations.questions.set(0);
+            app.navigate(Location::from_text("phone:Test phone"));
+        },
+        expect: |app, folder| {
+            if names(app) != ["Storage"] {
+                return false;
+            }
+            app.select_names(&["Storage"]);
+            app.run(Command::Delete);
+            app.run(Command::DeletePermanently);
+            let is_safe = (app.operations.questions.get() == 0)
+                && folder.join(r"phones\Test phone\Storage").exists();
+            app.navigate(Location::from_text(r"phone:Test phone\Storage\DCIM"));
+            is_safe
+        },
+    },
+    Check {
+        name: "deletes from a phone, asking once",
+        act: |app, _| {
+            app.operations.questions.set(0);
+        },
+        expect: |app, folder| {
+            // The folder may still be opening.
+            if names(app) == ["new.txt"] && (app.operations.questions.get() == 0) {
+                app.select_names(&["new.txt"]);
+                app.run(Command::Delete);
+                return false;
+            }
+            let file = folder.join(r"phones\Test phone\Storage\DCIM\new.txt");
+            (!file.exists()) && names(app).is_empty() && (app.operations.questions.get() == 1)
+        },
+    },
+    Check {
+        name: "opens a copy of a file on a phone",
+        act: |app, _| {
+            app.navigate(Location::from_text(r"phone:Test phone\Storage"));
+            let photo = Location::from_text(r"phone:Test phone\Storage\photo.txt");
+            app.open_from_phone(vec![photo]);
+        },
+        // Wine may have nothing that opens it, so look for the copy instead.
+        expect: |_, _| remove_photo_copy(),
+    },
+    Check {
+        name: "waits for a phone that is not connected",
+        act: |app, _| app.navigate(Location::from_text(r"phone:Another\Storage\DCIM")),
+        expect: |app, _| app.failure_of(&here(app)) == Some(Failure::Unavailable),
+    },
+    Check {
         name: "saves the tabs",
         act: |app, folder| app.navigate(at(folder, r"files\sub")),
         expect: |app, _| {
@@ -765,6 +864,34 @@ fn prepare(folder: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Finds the copy of a photo made for opening it, and removes it.
+fn remove_photo_copy() -> bool {
+    let is_copy = |folder: &std::path::PathBuf| {
+        let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let photo = folder.join("photo.txt");
+        name.starts_with("aptus-phone-")
+            && fs::metadata(&photo).is_ok_and(|details| details.permissions().readonly())
+            && fs::read_to_string(&photo).is_ok_and(|text| text == "a photo")
+    };
+    let Ok(items) = fs::read_dir(std::env::temp_dir()) else {
+        return false;
+    };
+    let Some(folder) = items.flatten().map(|item| item.path()).find(is_copy) else {
+        return false;
+    };
+    // Files that are read-only cannot be removed.
+    let photo = folder.join("photo.txt");
+    if let Ok(details) = fs::metadata(&photo) {
+        let mut permissions = details.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        let _ = fs::set_permissions(&photo, permissions);
+    }
+    let _ = fs::remove_file(&photo);
+    let _ = fs::remove_dir(&folder);
+    true
+}
+
 /// Runs every check, then ends the program.
 pub fn run() {
     let folder = std::env::temp_dir().join(format!("aptus-self-test-{}", std::process::id()));
@@ -779,6 +906,11 @@ pub fn run() {
         has_passed: Cell::new(false),
     }));
     PROGRESS.set(Some(progress));
+    let phones = folder.join("phones");
+    let storage = phones.join(r"Test phone\Storage");
+    let _ = fs::create_dir_all(storage.join("DCIM"));
+    let _ = fs::write(storage.join("photo.txt"), "a photo");
+    std::env::set_var(crate::phone_process::TEST_VARIABLE, &phones);
     let state_file = folder.join("aptus-state.toml");
     let settings_file = folder.join("aptus.toml");
     crate::app::run(Options { folders: Vec::new(), state_file, settings_file, is_self_test: true });

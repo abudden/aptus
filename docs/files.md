@@ -31,7 +31,7 @@ What is remembered between sessions.  Aptus rewrites this file shortly after eve
 | `[[session.tabs.panes]]` | Each side of a tab: its folder, history, open folders in the tree, sorting, grouping and view |
 | `[[session.closed]]` | Up to 20 closed tabs, which "Undo close tab" can bring back |
 
-Locations are ordinary paths, except for `this-pc:`, which is the list of drives.  Settings missing from the file take their default values, so files from older versions still work.
+Locations are ordinary paths, except for `this-pc:`, which is the list of drives, and those on a phone, which start with `phone:`.  Settings missing from the file take their default values, so files from older versions still work.
 
 ### Safety
 
