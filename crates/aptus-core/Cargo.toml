@@ -9,3 +9,5 @@ publish.workspace = true
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+# Changes the settings without losing the comments of the user.
+toml_edit = "0.25"

@@ -101,9 +101,15 @@ There are separate menus for files, for folders (in the list or tree), and for t
 
 ## Settings
 
-"Edit settings" in the Tools menu opens [`aptus.toml`](files.md#aptustoml), creating it if needed.  There you can choose what each right-click menu contains and in what order, give the location of programs that Aptus did not find, and add commands of your own.  Changes apply when you return to Aptus.
+"Options" in the Tools menu opens a window with these pages:
 
-Aptus is silent unless `questions = true` is set under `[sounds]`.
+- **General**: dark mode, condensed text, hidden files, pictures over icons, and whether questions make a sound.  They do not unless you ask.
+- **Programs**: where Aptus found each program.  Fill in a box to use another copy, or one that Aptus did not find.
+- **Menu for files, folders** and **empty space**: what each right-click menu contains, and in what order.  Select an item on the right and choose Add, or double-click it, to put it after the one selected on the left.
+- **Your commands**: commands to add to the menus, each with a name, a program and its arguments.
+- **Address box**: the program that runs commands typed there.
+
+Nothing changes until you choose OK.  The settings are kept in [`aptus.toml`](files.md#aptustoml), which you can also edit yourself: "Edit as text" opens it, and changes apply when you return to Aptus.
 
 ## Folders that cannot be opened
 

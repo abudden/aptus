@@ -131,10 +131,7 @@ pub fn menu_bar(
         ),
         (
             Text::MenuTools,
-            groups(vec![
-                commands(&here.collect::<Vec<_>>()),
-                commands(&[EditSettings, CheckPrograms]),
-            ]),
+            groups(vec![commands(&here.collect::<Vec<_>>()), commands(&[Options, CheckPrograms])]),
         ),
         (Text::MenuHelp, commands(&[ShowShortcuts, About])),
     ]
@@ -207,11 +204,34 @@ impl MenuKind {
     }
 }
 
+/// The item that is a dividing line.
+pub const ITEM_LINE: &str = "-";
+
 /// The names of items that are not commands.
-const SUBMENUS: &[&str] = &["open-with", "7-zip", "view", "sort-by", "group-by"];
+pub const SUBMENUS: &[&str] = &["open-with", "7-zip", "view", "sort-by", "group-by"];
+
+/// What to call an item in the Options window.
+pub fn item_name(id: &str, settings: &Settings, translations: &Translations) -> String {
+    if let Some(custom) = settings.commands.get(id) {
+        return custom.name.clone();
+    }
+    let text = match id {
+        ITEM_LINE => Text::OptionsLine,
+        "open-with" => Text::MenuOpenWith,
+        "7-zip" => Text::MenuSevenZip,
+        "view" => Text::MenuView,
+        "sort-by" => Text::MenuSortBy,
+        "group-by" => Text::MenuGroupBy,
+        _ => {
+            let command = Command::from_id(id);
+            return command.map_or(id, |command| translations.command(command)).to_string();
+        }
+    };
+    translations.get(text).to_string()
+}
 
 pub fn is_known_item(item: &str) -> bool {
-    (item == "-") || SUBMENUS.contains(&item) || Command::from_id(item).is_some()
+    (item == ITEM_LINE) || SUBMENUS.contains(&item) || Command::from_id(item).is_some()
 }
 
 /// A program that can open the selected file.

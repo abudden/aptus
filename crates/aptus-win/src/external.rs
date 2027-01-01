@@ -40,7 +40,7 @@ use crate::win::{pointer, wide, Mailbox};
 pub struct External {
     pub settings: RefCell<Settings>,
     pub problems: RefCell<Vec<Problem>>,
-    settings_file: PathBuf,
+    pub settings_file: PathBuf,
     /// When the settings were last changed, or `None` if they have not been
     /// read yet.  The time is itself `None` if there is no file.
     settings_time: Cell<Option<Option<SystemTime>>>,

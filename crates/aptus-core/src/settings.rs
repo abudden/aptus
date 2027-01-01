@@ -59,12 +59,24 @@ impl Shell {
         arguments.iter().map(|argument| argument.replace("{command}", command)).collect()
     }
 
-    /// Whether the command would actually reach the program.
-    fn is_usable(&self) -> bool {
-        match &self.arguments {
+    /// The program and arguments in the file, if it has any.
+    pub fn chosen(&self) -> (Option<&String>, Option<&Vec<String>>) {
+        (self.program.as_ref(), self.arguments.as_ref())
+    }
+
+    /// Chooses a program and arguments.  Empty ones mean the usual.
+    pub fn choose(&mut self, program: &str, arguments: Vec<String>) {
+        self.program = Some(program.to_string()).filter(|program| !program.is_empty());
+        self.arguments = Some(arguments).filter(|arguments| !arguments.is_empty());
+    }
+
+    /// What is wrong if a command would not actually reach the program.
+    pub fn problem(&self) -> Option<Problem> {
+        let is_usable = match &self.arguments {
             Some(arguments) => arguments.iter().any(|argument| argument.contains("{command}")),
             None => self.is_cmd(),
-        }
+        };
+        (!is_usable).then_some(Problem::ShellWithoutCommand)
     }
 }
 
@@ -129,22 +141,33 @@ impl Settings {
             });
             problems.extend(unknown.map(Problem::UnknownItem));
         }
-        if !settings.shell.is_usable() {
-            problems.push(Problem::ShellWithoutCommand);
-        }
+        problems.extend(settings.shell.problem());
         (settings, problems)
     }
 
     /// The items of a menu, as they are named in the file.
     pub fn menu_items(&self, kind: MenuKind) -> Vec<String> {
-        let chosen = match kind {
-            MenuKind::File => &self.menus.file,
-            MenuKind::Folder => &self.menus.folder,
-            MenuKind::Background => &self.menus.background,
-        };
-        chosen
-            .clone()
-            .unwrap_or_else(|| kind.usual_items().iter().map(|item| item.to_string()).collect())
+        self.chosen_items(kind).cloned().unwrap_or_else(|| usual(kind))
+    }
+
+    /// The items of a menu if the user has chosen them.
+    pub fn chosen_items(&self, kind: MenuKind) -> Option<&Vec<String>> {
+        match kind {
+            MenuKind::File => self.menus.file.as_ref(),
+            MenuKind::Folder => self.menus.folder.as_ref(),
+            MenuKind::Background => self.menus.background.as_ref(),
+        }
+    }
+
+    /// Chooses the items of a menu.  The usual ones are not written down, so
+    /// that the menu gains any that a later version of Aptus adds.
+    pub fn set_menu_items(&mut self, kind: MenuKind, items: Vec<String>) {
+        let items = Some(items).filter(|items| *items != usual(kind));
+        match kind {
+            MenuKind::File => self.menus.file = items,
+            MenuKind::Folder => self.menus.folder = items,
+            MenuKind::Background => self.menus.background = items,
+        }
     }
 
     /// The file given to a user who has none: every setting, commented out.
@@ -163,6 +186,10 @@ impl Settings {
         }
         text
     }
+}
+
+fn usual(kind: MenuKind) -> Vec<String> {
+    kind.usual_items().iter().map(|item| item.to_string()).collect()
 }
 
 impl CustomCommand {

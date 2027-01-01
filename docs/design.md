@@ -184,6 +184,19 @@ These were proposed in the requirements review and stand unless the owner object
 
 **Chosen:** a folder with a directory tree that forms a letter A.  It is teal because Explorer's is yellow.  `icon/aptus.svg` is the original, and `icon/aptus.ico` holds it at the sizes that Windows uses.
 
+### The Options window
+
+**Chosen:** one window with a list of pages, made of ordinary Windows controls so that the keyboard and screen readers work as usual.  It changes a draft, which takes effect only with OK.  The main window waits meanwhile, so that nothing changes behind the draft.
+
+**What follows:**
+
+- `aptus.toml` belongs to the user, who may have arranged it and added comments.  So only the differences between the draft and the settings as they were are applied to its text, by the `toml_edit` library (`settings_edit` in the core).
+- A menu that has its usual items is not written down, so that it gains any that a later version adds.
+- Windows cannot draw the names of tick boxes in dark mode, so Aptus draws those.
+- "Browse" shows Windows' own window for choosing a file, which loads other vendors' extensions.  It therefore runs in a process of its own, like the other parts that do so.
+
+**Alternatives:** applying each change at once needs no OK button, but gives no way back from an experiment with the menus.  Editing only the text file, as before, is still possible.
+
 ### Questions and sounds
 
 **Chosen:** questions use a task dialogue with an icon that Aptus supplies, and `MessageBeep` only if sounds are wanted.  A message box with a warning icon always makes a sound.  Without the icon it would be silent, but would no longer look like a warning.
@@ -257,7 +270,7 @@ The filter belongs to one side of a tab and only applies to the folder being vie
 
 ### Favourites and pinned folders
 
-- Both lists are the same in every tab, and are saved in `aptus-state.toml`, because they are changed from menus.  `aptus.toml` is only ever changed by the user.
+- Both lists are the same in every tab, and are saved in `aptus-state.toml`, because they are changed from menus.  `aptus.toml` only holds what the user has decided, in the Options window or as text.
 - Pinned folders are links that cannot be opened in place, as the same folder is also in the tree below.  Opening them in place would let the pinned area grow without limit.
 - They are drawn by `chrome` while they stay on screen, and are otherwise ordinary rows of the tree.
 - Both lists follow a folder that is renamed in Aptus.

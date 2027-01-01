@@ -88,6 +88,7 @@ define_commands! {
     ToggleFavourite => "favourite", ["Ctrl+D"];
     TogglePin => "pin-folder", [];
     KeepPinsVisible => "keep-pins-visible", [];
+    Options => "options", [];
     EditSettings => "edit-settings", [];
     CheckPrograms => "check-programs", [];
     ShowShortcuts => "show-shortcuts", ["F1"];
