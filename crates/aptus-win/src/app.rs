@@ -6,7 +6,7 @@
 //! and never across a call that could send a message.
 
 use aptus_core::file_list::{
-    synthetic_entries, Direction, Entry, FileList, GroupKind, Grouping, Row,
+    synthetic_entries, Arrangement, Direction, Entry, FileList, GroupKind, Grouping, Row,
 };
 use aptus_core::helper_protocol::{Event, Request};
 use aptus_core::i18n::{Text, Translations};
@@ -414,10 +414,11 @@ impl App {
         let name = path.display().to_string();
         self.set_status(self.translations.format(Text::StatusLoading, &[("path", &name)]));
         let mailbox = Mailbox::new(self.window.get());
-        let grouping = self.grouping.get();
+        let arrangement = Arrangement { grouping: self.grouping.get(), ..Default::default() };
         let started = Instant::now();
         std::thread::spawn(move || {
-            let result = files::read_folder(&path).map(|entries| FileList::new(entries, grouping));
+            let result =
+                files::read_folder(&path).map(|entries| FileList::new(entries, &arrangement));
             mailbox.post(WM_FOLDER_READ, FolderRead { generation, path, started, result });
         });
     }
@@ -487,7 +488,10 @@ impl App {
         self.folder_generation.set(self.folder_generation.get() + 1);
         let entries = synthetic_entries(TEST_ROWS);
         let started = Instant::now();
-        let list = FileList::new(entries, self.grouping.get());
+        let list = FileList::new(
+            entries,
+            &Arrangement { grouping: self.grouping.get(), ..Default::default() },
+        );
         let sorted = started.elapsed();
         self.folder.replace(None);
         let started = Instant::now();

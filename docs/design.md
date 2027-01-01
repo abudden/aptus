@@ -37,7 +37,7 @@ Aptus and its helper exchange single lines of text through the helper's standard
 
 **What follows:**
 
-- The distinction exists from M1, although phone browsing itself arrives in M4.
+- Everything outside the `location` module treats a location as opaque from M1, so that phones can be added in M4 as a further kind.  "This PC", the list of drives, is already a location without a path.
 - Phones are accessed through the helper process, because device drivers can be slow or hang.
 - A disconnected phone behaves like an unavailable network drive: the tab waits for it.
 - Opening a file on a phone first copies it to a temporary folder.  Edits to that copy are not sent back, and Aptus must say so.
@@ -56,6 +56,7 @@ Aptus and its helper exchange single lines of text through the helper's standard
 - A new tab starts with only the folders leading to its location expanded.
 - Undo close tab restores the tab's expanded folders.
 - Pinned folders and Favourites are shared by all tabs; only the option to keep pinned folders on screen is per tab.
+- The tree's rows are worked out from the set of open folders and the listings read so far.  Navigation can only add to that set, so it can never collapse a folder.
 - Tabs share cached folder listings, so separate trees do not mean reading the disk repeatedly.
 
 ## 5. Responsiveness and stability
@@ -70,7 +71,7 @@ Aptus and its helper exchange single lines of text through the helper's standard
 | Tree click opens the wrong folder | The target folder is fixed when the mouse button goes down.  Navigating never collapses folders or moves the tree under the pointer |
 | Unreliable Shift-Delete | Recycle and permanent delete are separate commands with explicit settings; neither checks the Shift key later |
 
-Tabs are saved shortly after each change, by writing a new file and swapping it into place, with the previous copy kept.  A crash should lose at most about a second of changes.
+Tabs are saved shortly after each change, by writing a new file and swapping it into place, with the previous copy kept (see [files.md](files.md)).  A crash should lose at most about a second of changes.
 
 Overlays are requested from the helper after a folder is displayed and drawn when they arrive.  They are optional: if they compromise speed or stability, they are dropped.
 

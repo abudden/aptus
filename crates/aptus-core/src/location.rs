@@ -1,0 +1,191 @@
+//! Places that a tab can show.
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::cmp::Ordering;
+use std::hash::{Hash, Hasher};
+
+/// How "This PC" is written in the state file.  No path can start like this.
+const THIS_PC: &str = "this-pc:";
+
+/// A place that can be shown in a tab or in the directory tree.
+///
+/// Code outside this module should not assume that a location is a path:
+/// connected devices, such as phones, will be a further kind.
+#[derive(Clone, Debug)]
+pub enum Location {
+    /// The list of drives.
+    ThisPc,
+    /// A folder, in the standard form made by [`crate::windows_path`].
+    Path(String),
+}
+
+impl Location {
+    pub fn path(text: impl Into<String>) -> Location {
+        Location::Path(text.into())
+    }
+
+    /// The path, if this location has one.
+    pub fn as_path(&self) -> Option<&str> {
+        match self {
+            Location::ThisPc => None,
+            Location::Path(path) => Some(path),
+        }
+    }
+
+    /// The place one level up, or `None` at the very top.
+    pub fn parent(&self) -> Option<Location> {
+        let path = self.as_path()?;
+        if is_top(path) {
+            return Some(Location::ThisPc);
+        }
+        let end = path.rfind('\\')?;
+        let parent = &path[..end];
+        // The top of a drive keeps its separator: `C:\`, not `C:`.
+        let is_drive = (parent.len() == 2) && parent.ends_with(':');
+        Some(Location::Path(if is_drive { format!("{parent}\\") } else { parent.to_string() }))
+    }
+
+    /// Every place above this one, nearest first.
+    pub fn ancestors(&self) -> Vec<Location> {
+        std::iter::successors(self.parent(), Location::parent).collect()
+    }
+
+    /// A folder directly inside this one.
+    pub fn child(&self, name: &str) -> Location {
+        match self {
+            // The "names" inside This PC are the drives' own paths.
+            Location::ThisPc => Location::Path(name.to_string()),
+            Location::Path(path) if path.ends_with('\\') => Location::Path(format!("{path}{name}")),
+            Location::Path(path) => Location::Path(format!("{path}\\{name}")),
+        }
+    }
+
+    /// The last part of the path, or the whole of it at the top of a drive or
+    /// share.  `None` for places whose name needs translating.
+    pub fn name(&self) -> Option<&str> {
+        let path = self.as_path()?;
+        if is_top(path) {
+            return Some(path);
+        }
+        path.rsplit('\\').next()
+    }
+
+    /// The drive letter in upper case, or `None` for network paths.
+    pub fn drive_letter(&self) -> Option<char> {
+        let mut letters = self.as_path()?.chars();
+        let letter = letters.next()?;
+        (letters.next() == Some(':')).then_some(letter.to_ascii_uppercase())
+    }
+
+    /// The drive or network share, used to keep slow ones apart.
+    pub fn root(&self) -> String {
+        let Some(path) = self.as_path() else {
+            return THIS_PC.to_string();
+        };
+        let parts = if path.starts_with(r"\\") { 4 } else { 1 };
+        path.split('\\').take(parts).collect::<Vec<_>>().join("\\").to_lowercase()
+    }
+
+    /// Whether this is `other` or somewhere inside it.
+    pub fn is_within(&self, other: &Location) -> bool {
+        (self == other) || self.ancestors().contains(other)
+    }
+
+    fn text(&self) -> &str {
+        self.as_path().unwrap_or(THIS_PC)
+    }
+
+    fn folded(&self) -> impl Iterator<Item = char> + '_ {
+        self.text().chars().flat_map(char::to_lowercase)
+    }
+}
+
+/// Whether a path is the top of a drive (`C:\`) or a share (`\\server\share`).
+fn is_top(path: &str) -> bool {
+    match path.strip_prefix(r"\\") {
+        Some(rest) => rest.matches('\\').count() <= 1,
+        None => path.len() <= 3,
+    }
+}
+
+// Windows ignores case in names, so `C:\Users` and `c:\users` are one place.
+impl PartialEq for Location {
+    fn eq(&self, other: &Location) -> bool {
+        self.folded().eq(other.folded())
+    }
+}
+
+impl Eq for Location {}
+
+impl Ord for Location {
+    fn cmp(&self, other: &Location) -> Ordering {
+        self.folded().cmp(other.folded())
+    }
+}
+
+impl PartialOrd for Location {
+    fn partial_cmp(&self, other: &Location) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Hash for Location {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.folded().for_each(|letter| letter.hash(state));
+    }
+}
+
+impl Serialize for Location {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.text())
+    }
+}
+
+impl<'de> Deserialize<'de> for Location {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Location, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Ok(if text == THIS_PC { Location::ThisPc } else { Location::Path(text) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(path: &str) -> Location {
+        Location::path(path)
+    }
+
+    #[test]
+    fn parents_lead_to_this_pc() {
+        let expected = [at(r"C:\a"), at(r"C:\"), Location::ThisPc];
+        assert_eq!(at(r"C:\a\b").ancestors(), expected);
+        assert_eq!(at(r"\\server\share\a").ancestors(), [at(r"\\server\share"), Location::ThisPc]);
+        assert_eq!(Location::ThisPc.parent(), None);
+    }
+
+    #[test]
+    fn children_and_names() {
+        assert_eq!(at(r"C:\").child("a").as_path(), Some(r"C:\a"));
+        assert_eq!(at(r"C:\a").child("b").as_path(), Some(r"C:\a\b"));
+        assert_eq!(Location::ThisPc.child(r"C:\"), at(r"C:\"));
+        assert_eq!(at(r"C:\a\b").name(), Some("b"));
+        assert_eq!(at(r"C:\").name(), Some(r"C:\"));
+        assert_eq!(at(r"\\server\share").name(), Some(r"\\server\share"));
+    }
+
+    #[test]
+    fn case_is_ignored_when_comparing() {
+        assert_eq!(at(r"C:\Users"), at(r"c:\USERS"));
+        assert!(at(r"c:\users\me").is_within(&at(r"C:\Users")));
+        assert!(!at(r"C:\Users2").is_within(&at(r"C:\Users")));
+    }
+
+    #[test]
+    fn roots_separate_drives_and_shares() {
+        assert_eq!(at(r"H:\a\b").root(), "h:");
+        assert_eq!(at(r"\\Server\Share\a").root(), r"\\server\share");
+        assert_eq!(at(r"h:\a").drive_letter(), Some('H'));
+        assert_eq!(at(r"\\server\share").drive_letter(), None);
+    }
+}
