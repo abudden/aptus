@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/aptus-core", "crates/aptus-win"]
+members = ["crates/aptus-core", "crates/aptus-linux", "crates/aptus-win"]
+# The front ends each need the tools of one system, so name the one to build.
+default-members = ["crates/aptus-core"]
 
 [workspace.package]
 # Cargo needs a number, but nobody sees it.  The real one comes from Git: see

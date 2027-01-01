@@ -12,6 +12,7 @@ pub mod format;
 pub mod helper_protocol;
 pub mod i18n;
 pub mod linux_path;
+pub mod linux_places;
 pub mod listings;
 pub mod location;
 pub mod menu;

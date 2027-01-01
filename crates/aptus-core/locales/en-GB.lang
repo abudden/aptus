@@ -73,10 +73,14 @@ command.show-more-options = Show more options
 place.this-pc = This PC
 drive.named = {name} ({letter}:)
 drive.local = Local disk
+drive.system = File system
 drive.removable = Removable disk
 drive.network = Network drive
 drive.optical = Optical disc
 drive.phone = Phone or other device
+
+type.folder = Folder
+type.file = File
 
 group.folders = Folders ({count})
 group.plain = Files without an extension ({count})

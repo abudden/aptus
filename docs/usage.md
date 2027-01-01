@@ -1,6 +1,6 @@
 # Using Aptus
 
-Copy `aptus.exe` to any folder and run it.  Nothing needs installing.  Aptus keeps [its files](files.md) next to itself.
+Copy `aptus.exe` to any folder and run it.  Nothing needs installing.  (For Linux, see [Aptus on Linux](linux.md).)  Aptus keeps [its files](files.md) next to itself.
 
 To open a folder in a new tab, give its path on the command line: `aptus.exe H:\folder`.  If Aptus is already running, the existing window comes forward and opens the tab.
 
