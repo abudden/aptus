@@ -1,0 +1,5 @@
+# Screenshots and samples: a separate repository, cloned here for reference only.
+/aptus-samples/
+
+# Rust build output.
+/target/
