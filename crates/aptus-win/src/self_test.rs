@@ -9,7 +9,11 @@ use aptus_core::helper_protocol::Request;
 use aptus_core::listings::Failure;
 use aptus_core::location::Location;
 use aptus_core::menu::{Action, MenuItem};
+<<<<<<< Updated upstream
 use aptus_core::programs::{Program, Search};
+=======
+use aptus_core::programs::Lookup;
+>>>>>>> Stashed changes
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -472,6 +476,20 @@ const CHECKS: &[Check] = &[
         },
         expect: |app, folder| {
             (app.operations.questions.get() == 2) && folder.join(r"work\renamed").exists()
+        },
+    },
+    Check {
+        name: "reads the registry, where programs say where they are",
+        act: |_, _| {},
+        expect: |_, _| {
+            let key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+            let read = |key: &str, value: &str| crate::external::Computer.registry(key, value);
+            // This one contains variables.
+            let environment = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+            let shell = read(environment, "ComSpec").unwrap_or_default();
+            read(key, "SystemRoot").is_some()
+                && shell.to_lowercase().ends_with("cmd.exe")
+                && (!shell.contains('%'))
         },
     },
     Check {

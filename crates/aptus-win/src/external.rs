@@ -18,8 +18,8 @@ use windows::Win32::Foundation::{NO_ERROR, POINT};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CLASSES_ROOT,
-    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
-    RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY,
+    RRF_SUBKEY_WOW6464KEY,
 };
 use windows::Win32::System::Threading::CREATE_NEW_CONSOLE;
 use windows::Win32::UI::Shell::{
@@ -78,7 +78,7 @@ pub struct Launch {
 }
 
 /// This computer, as seen by the search for programs.
-struct Computer;
+pub struct Computer;
 
 impl Lookup for Computer {
     fn variable(&self, name: &str) -> Option<String> {
@@ -95,8 +95,10 @@ impl Lookup for Computer {
         for (root, view) in places {
             let mut buffer = [0u16; 1024];
             let mut size = std::mem::size_of_val(&buffer) as u32;
-            // Windows expands any variables in the text.
-            let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | view;
+            // Windows expands any variables in the text, which makes it an
+            // ordinary one.  Asking for the kind with variables as well
+            // (`RRF_RT_REG_EXPAND_SZ`) would be refused, for every value.
+            let flags = RRF_RT_REG_SZ | view;
             // SAFETY: the buffer is live and `size` is its length in bytes.
             let result = unsafe {
                 RegGetValueW(
