@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the built program under Wine and checks its timing log.
+# Runs the program's own checks under Wine.
 #
 # This exercises the real window, list, folder reading and helper process.  It
 # says nothing useful about speed on Windows.
@@ -23,9 +23,9 @@ status=0
 env -i HOME="${work}" PATH="${PATH}" WINEPREFIX="${WINEPREFIX}" WINEDEBUG="${WINEDEBUG}" \
     WINEDLLOVERRIDES="${WINEDLLOVERRIDES}" \
     timeout 90 xvfb-run --auto-servernum sh -c \
-    "wineboot --init >/dev/null 2>&1; cd '${work}' && wine aptus.exe --measure" || status=$?
+    "wineboot --init >/dev/null 2>&1; cd '${work}' && wine aptus.exe --self-test" || status=$?
 
-log="${work}/aptus-timings.txt"
+log="${work}/aptus-log.txt"
 if [[ ! -f "${log}" ]]; then
     echo "FAILED: the program wrote no log (exit code ${status})" >&2
     exit 1
@@ -35,19 +35,12 @@ if [[ "${status}" -ne 0 ]]; then
     echo "FAILED: exit code ${status}" >&2
     exit 1
 fi
-for expected in \
-    "Start to first complete paint" \
-    "Show 100,000 rows" \
-    "Read and sort 1,000 files" \
-    "Read and sort 10,000 files" \
-    "Helper ready" \
-    "Helper exited unexpectedly" \
-    "Helper recovered from a crash" \
-    "Finished"
-do
-    if ! grep --quiet --fixed-strings "${expected}" "${log}"; then
-        echo "FAILED: the log does not contain: ${expected}" >&2
-        exit 1
-    fi
-done
+if grep --quiet --extended-regexp "CRASH|FAULT|FAILED" "${log}"; then
+    echo "FAILED: the log reports a problem" >&2
+    exit 1
+fi
+if ! grep --quiet --fixed-strings "Self-test passed" "${log}"; then
+    echo "FAILED: the self-test did not finish" >&2
+    exit 1
+fi
 echo "UI test passed"

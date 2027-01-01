@@ -2,8 +2,9 @@
 
 A simple but fast file explorer.
 
-Aptus is at an early stage: the only code so far is a [prototype](docs/prototype.md) for testing speed and design choices.
+Aptus is at an early stage.  See the [milestones](docs/design.md#10-milestones) for what works so far.
 
+- [Using Aptus](docs/usage.md)
 - [Requirements](docs/requirements.md)
 - [Design](docs/design.md)
 - [Files kept by Aptus](docs/files.md)

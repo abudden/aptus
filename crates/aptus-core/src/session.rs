@@ -39,6 +39,18 @@ pub struct Pane {
     pub grouping: Grouping,
     #[serde(default)]
     pub view: View,
+    /// What was selected, for returning to the tab.  Not kept between sessions.
+    #[serde(skip)]
+    pub memory: Memory,
+}
+
+/// The selection and scroll position of a folder.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Memory {
+    pub selected: Vec<String>,
+    pub focused: Option<String>,
+    pub top_row: usize,
+    pub tree_top_row: usize,
 }
 
 impl Pane {
@@ -51,6 +63,7 @@ impl Pane {
             sort: SortOrder::default(),
             grouping: Grouping::default(),
             view: View::default(),
+            memory: Memory::default(),
         };
         pane.reveal();
         pane
@@ -66,9 +79,24 @@ impl Pane {
             return;
         }
         let previous = std::mem::replace(&mut self.location, location);
+        self.remember_arrival(&previous);
         push_limited(&mut self.back, previous, MAXIMUM_HISTORY);
         self.forward.clear();
         self.reveal();
+    }
+
+    /// Forgets the old selection.  After going up, the folder just left is
+    /// selected instead, to show where the user came from.
+    fn remember_arrival(&mut self, previous: &Location) {
+        let tree_top_row = self.memory.tree_top_row;
+        self.memory = Memory { tree_top_row, ..Memory::default() };
+        let came_from = std::iter::once(previous.clone())
+            .chain(previous.ancestors())
+            .find(|place| place.parent().as_ref() == Some(&self.location));
+        if let Some(name) = came_from.as_ref().and_then(Location::name) {
+            self.memory.selected = vec![name.to_string()];
+            self.memory.focused = Some(name.to_string());
+        }
     }
 
     fn step(&mut self, step: Step) {
@@ -78,7 +106,8 @@ impl Pane {
         };
         if let Some(location) = from.pop() {
             let previous = std::mem::replace(&mut self.location, location);
-            push_limited(to, previous, MAXIMUM_HISTORY);
+            push_limited(to, previous.clone(), MAXIMUM_HISTORY);
+            self.remember_arrival(&previous);
             self.reveal();
         }
     }
@@ -385,6 +414,15 @@ mod tests {
             assert!(expanded.contains(&at(path)), "{path}");
         }
         assert!(!expanded.contains(&at(r"D:\x\y")));
+    }
+
+    #[test]
+    fn going_up_selects_the_folder_just_left() {
+        let mut session = session(&[r"C:\a\b\c"]);
+        session.open(at(r"C:\a"));
+        assert_eq!(session.tab().pane().memory.focused.as_deref(), Some("b"));
+        session.open(at(r"D:\"));
+        assert_eq!(session.tab().pane().memory.focused, None);
     }
 
     #[test]

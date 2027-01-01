@@ -1,0 +1,170 @@
+//! Everything that touches a disk or the network, on background threads.
+//!
+//! Each drive or network share has its own thread.  A dead server can block
+//! its own thread for a minute or more, but never another drive or the window.
+
+use aptus_core::file_list::Entry;
+use aptus_core::listings::Failure;
+use aptus_core::location::Location;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io;
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM,
+};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Diagnostics::Debug::{
+    SetThreadErrorMode, SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX,
+};
+
+use crate::shell::{self, Drive};
+use crate::win::Mailbox;
+
+/// Something to be done in the background.
+pub enum Job {
+    Read(Location),
+    /// Find the closest folder above this one that can be opened.
+    FindNearest(Location),
+    Icon(String),
+    Save {
+        path: PathBuf,
+        text: String,
+    },
+}
+
+/// The outcome of a [`Job`], posted to the main window.
+pub enum Reply {
+    Read { location: Location, result: Result<Vec<Entry>, Failure>, taken: Duration },
+    Drives(Vec<Drive>),
+    Nearest { wanted: Location, found: Location },
+    Icon { path: String, icon: i32 },
+    Saved(io::Result<()>),
+}
+
+/// The background threads, started as each is first needed.
+pub struct Io {
+    mailbox: Mailbox,
+    message: u32,
+    threads: RefCell<HashMap<String, Sender<Job>>>,
+}
+
+impl Io {
+    /// Replies are posted to `mailbox` as `message`.
+    pub fn new(mailbox: Mailbox, message: u32) -> Io {
+        Io { mailbox, message, threads: RefCell::default() }
+    }
+
+    pub fn start(&self, job: Job) {
+        // Icons and saving are kept apart so that they never delay a folder.
+        let thread = match &job {
+            Job::Read(location) | Job::FindNearest(location) => location.root(),
+            Job::Icon(path) => format!("icons {}", Location::path(path).root()),
+            Job::Save { .. } => "save".to_string(),
+        };
+        let mut threads = self.threads.borrow_mut();
+        let sender = threads.entry(thread).or_insert_with(|| {
+            let (sender, jobs) = channel::<Job>();
+            let (mailbox, message) = (self.mailbox, self.message);
+            std::thread::spawn(move || {
+                // SAFETY: these calls have no memory safety requirements.
+                unsafe {
+                    // Reading icons requires COM.
+                    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                    // Report an empty card reader as an error, not in a box.
+                    let quiet = SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX;
+                    let _ = SetThreadErrorMode(quiet, None);
+                }
+                for job in jobs {
+                    if let Some(reply) = perform(job) {
+                        mailbox.post(message, reply);
+                    }
+                }
+            });
+            sender
+        });
+        let _ = sender.send(job);
+    }
+}
+
+fn perform(job: Job) -> Option<Reply> {
+    match job {
+        Job::Read(Location::ThisPc) => Some(Reply::Drives(shell::drives())),
+        Job::Read(location) => {
+            let started = Instant::now();
+            let result = read_folder(&location).map_err(|error| classify(&location, &error));
+            Some(Reply::Read { location, result, taken: started.elapsed() })
+        }
+        Job::FindNearest(wanted) => {
+            let can_open = |place: &Location| match place.as_path() {
+                Some(path) => std::fs::read_dir(path).is_ok(),
+                None => true,
+            };
+            let found = wanted.ancestors().into_iter().find(can_open)?;
+            Some(Reply::Nearest { wanted, found })
+        }
+        Job::Icon(path) => shell::own_icon(&path).map(|icon| Reply::Icon { path, icon }),
+        Job::Save { path, text } => save(&path, &text, false).map(Reply::Saved),
+    }
+}
+
+/// Saves a file, unless the final version has already been saved.
+///
+/// The final save happens while Aptus is closing.  An earlier one may still be
+/// waiting on another thread at that moment, and must not overwrite it.
+pub fn save(path: &Path, text: &str, is_final: bool) -> Option<io::Result<()>> {
+    static IS_FINISHED: Mutex<bool> = Mutex::new(false);
+    // A panic elsewhere while saving is no reason to stop saving.
+    let mut is_finished = IS_FINISHED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if *is_finished {
+        return None;
+    }
+    *is_finished = is_final;
+    Some(aptus_core::store::save(path, text))
+}
+
+fn read_folder(location: &Location) -> io::Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    for item in std::fs::read_dir(location.as_path().unwrap_or_default())? {
+        let item = item?;
+        // On Windows this comes with the listing, so it costs no extra access.
+        let details = item.metadata()?;
+        let attributes = details.file_attributes();
+        let has = |attribute: u32| (attributes & attribute) != 0;
+        // Links to folders have this attribute too, although Rust does not
+        // count them as folders.
+        let is_folder = has(FILE_ATTRIBUTE_DIRECTORY.0);
+        entries.push(Entry {
+            name: item.file_name().to_string_lossy().into_owned(),
+            is_folder,
+            size: if is_folder { 0 } else { details.len() },
+            modified: details.modified().ok(),
+            hidden: has(FILE_ATTRIBUTE_HIDDEN.0) || has(FILE_ATTRIBUTE_SYSTEM.0),
+        });
+    }
+    Ok(entries)
+}
+
+/// Works out whether a folder is gone or merely out of reach.
+fn classify(location: &Location, error: &io::Error) -> Failure {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => Failure::Denied,
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
+            // If the top of the drive is readable, the folder really is gone.
+            let top = location
+                .ancestors()
+                .into_iter()
+                .rev()
+                .find_map(|place| place.as_path().map(str::to_string));
+            match top {
+                Some(top) if std::fs::read_dir(&top).is_ok() => Failure::Missing,
+                _ => Failure::Unavailable,
+            }
+        }
+        _ => Failure::Unavailable,
+    }
+}

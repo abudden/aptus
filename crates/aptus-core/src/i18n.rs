@@ -4,6 +4,7 @@
 //! The wording lives in `locales/*.lang`, one `key = text` pair per line, so
 //! that a translation is a new file rather than a code change.
 
+use crate::command::Command;
 use std::collections::HashMap;
 
 /// The UK English text built into the program.
@@ -31,35 +32,40 @@ macro_rules! define_text {
 
 define_text! {
     WindowTitle => "window.title",
+    WindowTitleFolder => "window.title-folder",
     ColumnName => "column.name",
     ColumnModified => "column.modified",
     ColumnType => "column.type",
     ColumnSize => "column.size",
-    ButtonTestList => "button.test-list",
-    ButtonGroup => "button.group",
-    ButtonDark => "button.dark",
-    ButtonMeasure => "button.measure",
-    ButtonCrash => "button.crash",
-    ButtonHang => "button.hang",
-    MenuOpen => "menu.open",
-    MenuCopyPath => "menu.copy-path",
-    MenuMore => "menu.more",
+    MenuFile => "menu.file",
+    MenuEdit => "menu.edit",
+    MenuView => "menu.view",
+    MenuSortBy => "menu.sort-by",
+    MenuGroupBy => "menu.group-by",
+    UnlockTab => "menu.unlock-tab",
+    PlaceThisPc => "place.this-pc",
+    DriveNamed => "drive.named",
+    DriveLocal => "drive.local",
+    DriveRemovable => "drive.removable",
+    DriveNetwork => "drive.network",
+    DriveOptical => "drive.optical",
     GroupFolders => "group.folders",
     GroupPlain => "group.plain",
     GroupExtension => "group.extension",
-    DiagnosisFinished => "diagnosis.finished",
+    StatusItem => "status.item",
     StatusItems => "status.items",
-    StatusLoading => "status.loading",
-    StatusUnavailable => "status.unavailable",
-    StatusMeasuring => "status.measuring",
-    StatusMeasured => "status.measured",
-    StatusMeasureFailed => "status.measure-failed",
-    HelperStarting => "helper.starting",
-    HelperReady => "helper.ready",
-    HelperBusy => "helper.busy",
-    HelperRestarted => "helper.restarted",
-    HelperProblem => "helper.problem",
-    HelperStopped => "helper.stopped",
+    StatusSelected => "status.selected",
+    StatusReading => "status.reading",
+    StatusCannotSave => "status.cannot-save",
+    StatusHelperFailed => "status.helper-failed",
+    StatusHelperProblem => "status.helper-problem",
+    HelperNotRunning => "helper.not-running",
+    FolderMissing => "folder.missing",
+    FolderUnavailable => "folder.unavailable",
+    FolderDenied => "folder.denied",
+    FolderWaiting => "folder.waiting",
+    ButtonNearest => "button.nearest",
+    ButtonRetry => "button.retry",
 }
 
 /// A loaded set of translations.
@@ -77,6 +83,12 @@ impl Translations {
     /// rather than fatal.
     pub fn get(&self, text: Text) -> &'static str {
         self.entries.get(text.key()).copied().unwrap_or(text.key())
+    }
+
+    /// Returns the name of a command, as shown in menus.
+    pub fn command(&self, command: Command) -> &'static str {
+        let key = format!("command.{}", command.id());
+        self.entries.get(key.as_str()).copied().unwrap_or(command.id())
     }
 
     /// Returns the text with each `{name}` placeholder replaced by its value.
@@ -111,7 +123,11 @@ mod tests {
         for text in Text::ALL {
             assert!(translations.entries.contains_key(text.key()), "missing {}", text.key());
         }
-        assert_eq!(translations.entries.len(), Text::ALL.len());
+        for command in Command::ALL {
+            let key = format!("command.{}", command.id());
+            assert!(translations.entries.contains_key(key.as_str()), "missing {key}");
+        }
+        assert_eq!(translations.entries.len(), Text::ALL.len() + Command::ALL.len());
     }
 
     #[test]

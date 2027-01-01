@@ -10,9 +10,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SendMessageW, WM_APP};
-
-use crate::diagnose::{is_skipped, Part};
+use windows::Win32::UI::WindowsAndMessaging::{
+    PostMessageW, SendMessageW, WM_APP, WM_GETTEXT, WM_GETTEXTLENGTH,
+};
 
 /// Converts text to the zero-terminated UTF-16 that Windows expects.
 pub fn wide(text: &str) -> Vec<u16> {
@@ -73,7 +73,7 @@ pub fn draw_text(
     format: DRAW_TEXT_FORMAT,
 ) {
     // An empty `Vec` has no memory behind it, so do not pass one to Windows.
-    if text.is_empty() || is_skipped(Part::Text) {
+    if text.is_empty() {
         return;
     }
     let mut buffer: Vec<u16> = text.encode_utf16().collect();
@@ -85,6 +85,14 @@ pub fn draw_text(
         DrawTextW(dc, &mut buffer, &mut area, format);
         SelectObject(dc, previous);
     }
+}
+
+/// The text in an edit control.
+pub fn text_of_control(control: HWND) -> String {
+    let length = send(control, WM_GETTEXTLENGTH, 0, 0).max(0) as usize;
+    let mut buffer = vec![0u16; length + 1];
+    let copied = send(control, WM_GETTEXT, buffer.len(), buffer.as_mut_ptr() as isize);
+    String::from_utf16_lossy(&buffer[..(copied.max(0) as usize).min(length)])
 }
 
 /// How long ago this process was created, including the time Windows took to

@@ -1,13 +1,17 @@
 //! Starts the helper process and talks to it.
 
 use aptus_core::helper_protocol::{Event, Request};
+use aptus_core::i18n::Text;
+use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
-use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, KillTimer, SetTimer};
 
-use crate::win::Mailbox;
+use crate::app::{App, HELPER_TIMER, WM_HELPER_EVENT};
+use crate::log;
+use crate::win::{time_since_process_start, Mailbox};
 
 /// What the reader thread posts to the main window.
 pub struct HelperMessage {
@@ -19,7 +23,6 @@ pub struct HelperMessage {
 
 /// A running helper process.  Dropping it ends the process.
 pub struct Helper {
-    pub generation: u32,
     child: Child,
     requests: ChildStdin,
 }
@@ -49,7 +52,7 @@ impl Helper {
             }
             mailbox.post(message, HelperMessage { generation, event: None });
         });
-        Ok(Helper { generation, child, requests })
+        Ok(Helper { child, requests })
     }
 
     /// Sends a request, returning whether it was sent.
@@ -69,5 +72,99 @@ impl Drop for Helper {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// How long the helper may take to show a menu before it is replaced.
+const TIMEOUT_MS: u32 = 10_000;
+/// After this many failures, stop restarting the helper.
+const MAXIMUM_FAILURES: u32 = 5;
+
+/// The main window's side of the helper process.
+#[derive(Default)]
+pub struct HelperState {
+    process: RefCell<Option<Helper>>,
+    generation: Cell<u32>,
+    pub failures: Cell<u32>,
+    pub is_ready: Cell<bool>,
+}
+
+impl App {
+    pub fn start_helper(&self) {
+        let generation = self.helper.generation.get() + 1;
+        self.helper.generation.set(generation);
+        self.helper.is_ready.set(false);
+        let mailbox = Mailbox::new(self.window.get());
+        // Replacing the old value ends any previous helper.
+        match Helper::start(generation, mailbox, WM_HELPER_EVENT) {
+            Ok(helper) => drop(self.helper.process.replace(Some(helper))),
+            Err(error) => {
+                log::write(&format!("Could not start the helper: {error}"));
+                self.stop_helper();
+            }
+        }
+    }
+
+    pub fn stop_helper(&self) {
+        drop(self.helper.process.replace(None));
+    }
+
+    /// Sends a request.  Showing a menu must be answered within the time limit.
+    pub fn ask_helper(&self, request: &Request) {
+        let sent =
+            self.helper.process.borrow_mut().as_mut().is_some_and(|helper| helper.send(request));
+        if !sent {
+            let reason = self.translations.get(Text::HelperNotRunning);
+            self.tell(self.translations.format(Text::StatusHelperProblem, &[("reason", reason)]));
+            return;
+        }
+        // Opening a file reports only failures, so there is nothing to await.
+        if !matches!(request, Request::Open { .. }) {
+            // SAFETY: the timer belongs to our window.
+            unsafe { SetTimer(Some(self.window.get()), HELPER_TIMER, TIMEOUT_MS, None) };
+        }
+    }
+
+    fn stop_waiting_for_helper(&self) {
+        // SAFETY: the timer belongs to our window.  It may not be running.
+        let _ = unsafe { KillTimer(Some(self.window.get()), HELPER_TIMER) };
+    }
+
+    pub fn helper_reported(&self, message: HelperMessage) {
+        if message.generation != self.helper.generation.get() {
+            return;
+        }
+        match message.event {
+            Some(Event::Ready) => {
+                self.helper.is_ready.set(true);
+                log::timing("Start to helper ready", time_since_process_start());
+            }
+            Some(Event::MenuShown(preparation)) => {
+                self.stop_waiting_for_helper();
+                log::timing("Old Windows menu, in the helper", preparation);
+            }
+            Some(Event::MenuClosed) => self.stop_waiting_for_helper(),
+            Some(Event::Failed(reason)) => {
+                self.stop_waiting_for_helper();
+                log::write(&format!("Helper reported a problem: {reason}"));
+                // Never fail silently: the user is waiting for something.
+                let values = [("reason", reason.as_str())];
+                self.tell(self.translations.format(Text::StatusHelperProblem, &values));
+            }
+            None => self.replace_helper("exited unexpectedly"),
+        }
+    }
+
+    pub fn replace_helper(&self, reason: &str) {
+        self.stop_waiting_for_helper();
+        log::write(&format!("Helper {reason}"));
+        let failures = self.helper.failures.get() + 1;
+        self.helper.failures.set(failures);
+        if failures > MAXIMUM_FAILURES {
+            self.stop_helper();
+        } else {
+            self.start_helper();
+        }
+        self.tell(self.translations.get(Text::StatusHelperFailed).to_string());
     }
 }

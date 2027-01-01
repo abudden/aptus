@@ -22,7 +22,8 @@ pub struct Layout {
     pub window: Option<WindowPlacement>,
     /// The width of the tree, for a standard screen.
     pub tree_width: i32,
-    /// The widths of the name, date, type and size columns.
+    /// The widths of the name, date, type and size columns.  Zero for the name
+    /// means wide enough for the longest one.
     pub columns: [i32; 4],
     pub show_hidden: bool,
     pub dark: bool,
@@ -33,7 +34,7 @@ impl Default for Layout {
         Layout {
             window: None,
             tree_width: 260,
-            columns: [380, 130, 150, 80],
+            columns: [0, 130, 150, 80],
             show_hidden: false,
             dark: false,
         }

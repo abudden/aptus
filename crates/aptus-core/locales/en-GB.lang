@@ -1,38 +1,72 @@
 # UK English.  Text in {braces} is replaced when the program runs.
-window.title = Aptus Explorer (prototype)
+window.title = Aptus Explorer
+window.title-folder = {folder} – Aptus Explorer
 
 column.name = Name
 column.modified = Date modified
 column.type = Type
 column.size = Size
 
-button.test-list = 100,000 rows
-button.group = Group by type
-button.dark = Dark mode
-button.measure = Measure
-button.crash = Crash helper
-button.hang = Hang helper
+menu.file = File
+menu.edit = Edit
+menu.view = View
+menu.sort-by = Sort by
+menu.group-by = Group by
+menu.unlock-tab = Unlock tab
 
-menu.open = Open
-menu.copy-path = Copy as path
-menu.more = Show more options
+command.new-tab = New tab
+command.close-tab = Close tab
+command.undo-close-tab = Undo close tab
+command.rename-tab = Rename tab
+command.lock-tab = Lock tab
+command.next-tab = Next tab
+command.previous-tab = Previous tab
+command.open-in-explorer = Open in Explorer
+command.exit = Exit
+command.back = Back
+command.forward = Forward
+command.up = Up
+command.refresh = Refresh
+command.edit-address = Edit address
+command.select-all = Select all
+command.show-hidden = Show hidden files
+command.dark-mode = Dark mode
+command.sort-by-name = Name
+command.sort-by-modified = Date modified
+command.sort-by-type = Type
+command.sort-by-size = Size
+command.sort-descending = Descending
+command.group-by-none = None
+command.group-by-type = Type
+command.open = Open
+command.open-in-new-tab = Open in new tab
+command.copy-as-path = Copy as path
+command.show-more-options = Show more options
+
+place.this-pc = This PC
+drive.named = {name} ({letter}:)
+drive.local = Local disk
+drive.removable = Removable disk
+drive.network = Network drive
+drive.optical = Optical disc
 
 group.folders = Folders ({count})
 group.plain = Files without an extension ({count})
 group.extension = {extension} files ({count})
 
-diagnosis.finished = Diagnosis finished.  Please send back {path}
-
+status.item = {count} item
 status.items = {count} items
-status.loading = Opening {path}
-status.unavailable = Cannot open {path}: {reason}
-status.measuring = Measuring; this creates and removes temporary files
-status.measured = Finished.  Results are in {path}
-status.measure-failed = Measurement failed: {reason}
+status.selected = {count} selected
+status.reading = Reading…
+status.cannot-save = Settings cannot be saved: {reason}
+status.helper-failed = A shell extension failed and was restarted
+status.helper-problem = Windows could not do that: {reason}
 
-helper.starting = Helper starting
-helper.ready = Helper ready
-helper.busy = Helper busy
-helper.restarted = Helper failed and was restarted
-helper.problem = Windows could not do that: {reason}
-helper.stopped = Helper stopped after repeated failures
+helper.not-running = the part of Aptus that does this is not running
+
+folder.missing = This folder no longer exists
+folder.unavailable = This folder is not available
+folder.denied = You do not have permission to open this folder
+folder.waiting = Aptus will show it as soon as it can be opened.
+button.nearest = Go to the nearest available folder
+button.retry = Try again

@@ -1,0 +1,123 @@
+//! Everything the user can ask for, whether by menu, button or keyboard.
+
+/// Defines the commands with their identifiers and default shortcuts.
+macro_rules! define_commands {
+    ($($name:ident => $id:literal, [$($shortcut:literal),*];)*) => {
+        /// Something the user can do.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Command { $($name,)* }
+
+        impl Command {
+            pub const ALL: &'static [Command] = &[$(Command::$name,)*];
+
+            /// The name used in the language and configuration files.
+            pub fn id(self) -> &'static str {
+                match self { $(Command::$name => $id,)* }
+            }
+
+            /// The keys that run it.  Menus show the first.
+            pub fn shortcuts(self) -> &'static [&'static str] {
+                match self { $(Command::$name => &[$($shortcut),*],)* }
+            }
+        }
+    };
+}
+
+define_commands! {
+    NewTab => "new-tab", ["Ctrl+T"];
+    CloseTab => "close-tab", ["Ctrl+W"];
+    UndoCloseTab => "undo-close-tab", ["Ctrl+Shift+W", "Ctrl+Shift+T"];
+    RenameTab => "rename-tab", [];
+    LockTab => "lock-tab", ["Ctrl+L"];
+    NextTab => "next-tab", ["Ctrl+Tab"];
+    PreviousTab => "previous-tab", ["Ctrl+Shift+Tab"];
+    OpenInExplorer => "open-in-explorer", [];
+    Exit => "exit", ["Alt+F4"];
+    Back => "back", ["Alt+Left", "Backspace"];
+    Forward => "forward", ["Alt+Right"];
+    Up => "up", ["Alt+Up"];
+    Refresh => "refresh", ["F5"];
+    EditAddress => "edit-address", ["Alt+D", "Ctrl+E"];
+    SelectAll => "select-all", ["Ctrl+A"];
+    ShowHidden => "show-hidden", ["Ctrl+H"];
+    DarkMode => "dark-mode", [];
+    SortByName => "sort-by-name", [];
+    SortByModified => "sort-by-modified", [];
+    SortByType => "sort-by-type", [];
+    SortBySize => "sort-by-size", [];
+    SortDescending => "sort-descending", [];
+    GroupByNone => "group-by-none", [];
+    GroupByType => "group-by-type", [];
+    Open => "open", ["Enter"];
+    OpenInNewTab => "open-in-new-tab", ["Ctrl+Enter"];
+    CopyAsPath => "copy-as-path", ["Ctrl+Shift+C"];
+    ShowMoreOptions => "show-more-options", ["Shift+F10"];
+}
+
+impl Command {
+    pub fn from_id(id: &str) -> Option<Command> {
+        Command::ALL.iter().copied().find(|command| command.id() == id)
+    }
+}
+
+/// A key press, split into its parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shortcut<'a> {
+    pub control: bool,
+    pub shift: bool,
+    pub alt: bool,
+    /// The name of the main key, such as `F5` or `T`.
+    pub key: &'a str,
+}
+
+impl<'a> Shortcut<'a> {
+    /// Splits text such as `Ctrl+Shift+T`.
+    pub fn parse(text: &'a str) -> Shortcut<'a> {
+        let mut shortcut = Shortcut { control: false, shift: false, alt: false, key: "" };
+        for part in text.split('+') {
+            match part {
+                "Ctrl" => shortcut.control = true,
+                "Shift" => shortcut.shift = true,
+                "Alt" => shortcut.alt = true,
+                key => shortcut.key = key,
+            }
+        }
+        shortcut
+    }
+
+    /// Whether the keys mean something else while editing text, in which case
+    /// the text box should have them.
+    pub fn is_for_editing(&self) -> bool {
+        let is_editing_key = matches!(
+            self.key,
+            "A" | "C" | "V" | "X" | "Z" | "Enter" | "Delete" | "Backspace" | "Left" | "Right"
+        );
+        is_editing_key && (!self.alt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn shortcuts_are_split_into_parts() {
+        let shortcut = Shortcut::parse("Ctrl+Shift+T");
+        assert!(shortcut.control && shortcut.shift && (!shortcut.alt));
+        assert_eq!(shortcut.key, "T");
+        assert!(Shortcut::parse("Ctrl+C").is_for_editing());
+        assert!(!Shortcut::parse("Alt+Left").is_for_editing());
+    }
+
+    #[test]
+    fn identifiers_and_shortcuts_are_unique() {
+        let ids: HashSet<_> = Command::ALL.iter().map(|command| command.id()).collect();
+        assert_eq!(ids.len(), Command::ALL.len());
+        let shortcuts: Vec<_> =
+            Command::ALL.iter().flat_map(|command| command.shortcuts()).collect();
+        assert_eq!(shortcuts.iter().collect::<HashSet<_>>().len(), shortcuts.len());
+        assert_eq!(Command::from_id("new-tab"), Some(Command::NewTab));
+        assert_eq!(Command::from_id("nonsense"), None);
+    }
+}
