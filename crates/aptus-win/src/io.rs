@@ -24,6 +24,7 @@ use windows::Win32::System::Diagnostics::Debug::{
 
 use crate::address::Found;
 use crate::external::{self, Handlers, SettingsNews};
+use crate::overlays::{self, OverlayIcon};
 use crate::shell::{self, Drive};
 use crate::win::Mailbox;
 
@@ -47,6 +48,11 @@ pub enum Job {
         folder: Location,
         /// The drive or share that may have to be waited for.
         root: String,
+    },
+    /// Load the pictures that go over icons.
+    OverlayIcons {
+        files: Vec<(String, i32)>,
+        dpi: u32,
     },
     /// Read a folder to complete a name in the address box.
     Complete {
@@ -89,6 +95,7 @@ pub enum Reply {
         typed: String,
         found: Found,
     },
+    OverlayIcons(Vec<Option<OverlayIcon>>),
     Completing {
         typed: String,
         entries: Vec<Entry>,
@@ -117,6 +124,7 @@ impl Io {
             Job::Look { root, .. } => format!("address {root}"),
             Job::Complete { folder, .. } => format!("address {}", folder.root()),
             Job::Icon(path) => format!("icons {}", Location::path(path).root()),
+            Job::OverlayIcons { .. } => "overlays".to_string(),
             Job::ReadSettings { .. } => "programs".to_string(),
             Job::FindHandlers(_) => "handlers".to_string(),
             Job::Save { .. } => "save".to_string(),
@@ -177,6 +185,12 @@ fn perform(job: Job) -> Option<Reply> {
         Job::Look { typed, folder, .. } => {
             let found = crate::address::look(&typed, &folder);
             Some(Reply::Looked { typed, found })
+        }
+        Job::OverlayIcons { files, dpi } => {
+            const LARGE: u32 = 48;
+            let small = shell::TypeCache::icon_size() as u32;
+            let icons = overlays::load_icons(&files, small, (LARGE * dpi) / 96);
+            Some(Reply::OverlayIcons(icons))
         }
         Job::Complete { typed, folder } => {
             let entries = read_folder(&folder).unwrap_or_default();

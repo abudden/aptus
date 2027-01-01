@@ -68,6 +68,19 @@ impl Shell {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Icons {
+    /// Whether programs such as TortoiseHg may add pictures to icons.
+    pub overlays: bool,
+}
+
+impl Default for Icons {
+    fn default() -> Icons {
+        Icons { overlays: true }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -76,6 +89,7 @@ pub struct Settings {
     pub menus: Menus,
     pub commands: BTreeMap<String, CustomCommand>,
     pub shell: Shell,
+    pub icons: Icons,
 }
 
 /// Something wrong with the file.  Each part names what the user wrote.
@@ -195,6 +209,7 @@ mod tests {
         assert!(settings.shell.is_cmd());
         assert_eq!(settings.shell.arguments_for("dir").join(" "), r#"/s /k "dir""#);
         let text = "[shell]\nprogram = 'C:\\p\\pwsh.exe'\narguments = ['-Command', '{command}']";
+        assert!(settings.icons.overlays);
         let (settings, problems) = Settings::from_text(text);
         assert_eq!(problems, []);
         assert!(!settings.shell.is_cmd());

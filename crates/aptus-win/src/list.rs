@@ -649,10 +649,14 @@ impl App {
         if draw.nmcd.dwDrawStage == CDDS_PREPAINT {
             return CDRF_NOTIFYITEMDRAW;
         }
+        let row = draw.nmcd.dwItemSpec;
+        if draw.nmcd.dwDrawStage == CDDS_ITEMPOSTPAINT {
+            self.draw_row_overlay(index, row, draw.nmcd.hdc);
+            return CDRF_DODEFAULT;
+        }
         if draw.nmcd.dwDrawStage != CDDS_ITEMPREPAINT {
             return CDRF_DODEFAULT;
         }
-        let row = draw.nmcd.dwItemSpec;
         let text = match self.sides[index].shown.borrow().files.row(row) {
             Some(Row::Heading { kind, count }) => self.heading_text(kind, *count),
             _ => {
@@ -660,7 +664,7 @@ impl App {
                 if *self.dragging.spot.borrow() == Some(Spot::List(index, Some(row))) {
                     draw.clrTextBk = self.theme().colours.selection;
                 }
-                return CDRF_DODEFAULT;
+                return CDRF_NOTIFYPOSTPAINT;
             }
         };
         let (theme, fonts) = (self.theme(), self.fonts());
@@ -678,6 +682,32 @@ impl App {
         let format = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
         draw_text(draw.nmcd.hdc, &text, fonts.bold, theme.colours.heading, area, format);
         CDRF_SKIPDEFAULT
+    }
+
+    /// Adds a picture from another program to the icon that Windows has drawn.
+    unsafe fn draw_row_overlay(&self, index: usize, row: usize, dc: HDC) {
+        let (path, is_large) = {
+            let shown = self.sides[index].shown.borrow();
+            let entry = shown.files.entry_at(row);
+            let folder = shown.location.as_ref().filter(|folder| **folder != Location::ThisPc);
+            let path = folder.zip(entry).map(|(folder, entry)| folder.child(&entry.name));
+            (path, shown.view == View::LargeIcons)
+        };
+        let Some(path) = path.as_ref().and_then(Location::as_path) else {
+            return;
+        };
+        let list = self.sides[index].list.get();
+        let mut area = RECT { left: LVIR_ICON as i32, ..Default::default() };
+        send(list, LVM_GETITEMRECT, row, &mut area as *mut _ as isize);
+        // The rectangle can be larger than the icon, which is at its centre.
+        let kind = if is_large { LVSIL_NORMAL } else { LVSIL_SMALL };
+        let images = HIMAGELIST(send(list, LVM_GETIMAGELIST, kind as usize, 0));
+        let (mut width, mut height) = (0, 0);
+        let _ = ImageList_GetIconSize(images, Some(&mut width), Some(&mut height));
+        let left = (area.left + area.right - width) / 2;
+        let top = (area.top + area.bottom - height) / 2;
+        let icon = RECT { left, top, right: left + width, bottom: top + height };
+        self.draw_overlay(dc, path, icon, is_large);
     }
 
     /// Draws the column headers, which have no reliable dark appearance.

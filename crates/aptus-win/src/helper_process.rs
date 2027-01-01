@@ -81,7 +81,7 @@ pub fn run() {
 /// Otherwise Windows' error reporting keeps the failed process alive while it
 /// gathers information, and may show a message, so Aptus would not notice the
 /// crash until its time limit expired.
-unsafe fn exit_immediately_on_faults() {
+pub unsafe fn exit_immediately_on_faults() {
     unsafe extern "system" fn exit(_: *const EXCEPTION_POINTERS) -> i32 {
         const EXIT_CODE: u32 = 1;
         let _ = TerminateProcess(GetCurrentProcess(), EXIT_CODE);
@@ -214,6 +214,8 @@ unsafe fn handle_request(window: HWND, request: Request) {
                 report(&Event::Failed(format!("opening failed with code {result}")));
             }
         }
+        // These go to a process of their own.
+        Request::FindOverlays { .. } => {}
         // Not `abort`, which Windows would report as our own fault handling;
         // this behaves like an extension that misuses memory.
         Request::Crash => std::ptr::null_mut::<u8>().write_volatile(0),

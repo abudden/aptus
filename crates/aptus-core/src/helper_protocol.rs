@@ -24,6 +24,9 @@ pub enum Request {
     ChooseProgram { path: String },
     /// Show Windows' Properties window.
     Properties { paths: Vec<String> },
+    /// Ask which files have a picture over their icon.  This goes to a process
+    /// of its own.
+    FindOverlays { paths: Vec<String> },
     /// Crash deliberately, to demonstrate recovery.
     Crash,
     /// Stop responding deliberately, to demonstrate recovery.
@@ -39,6 +42,10 @@ pub enum Event {
     MenuShown(Duration),
     /// The menu has closed, whether or not anything was chosen.
     MenuClosed,
+    /// The pictures that can go over icons, as a file and a position in it.
+    OverlayIcons { icons: Vec<(String, i32)> },
+    /// Which picture each file has, if any, as a position in the list above.
+    Overlays { found: Vec<(String, Option<usize>)> },
     /// Something went wrong, described in English for the log.
     Failed(String),
 }
@@ -60,6 +67,7 @@ impl Request {
             }
             Request::ChooseProgram { path } => ("choose".to_string(), std::slice::from_ref(path)),
             Request::Properties { paths } => ("properties".to_string(), paths),
+            Request::FindOverlays { paths } => ("overlays".to_string(), paths),
             Request::Crash => return Some("crash".to_string()),
             Request::Hang => return Some("hang".to_string()),
         };
@@ -93,6 +101,7 @@ impl Request {
                 Some(Request::ChooseProgram { path: path.to_string() })
             }
             ["properties", paths @ ..] => Some(Request::Properties { paths: all(paths)? }),
+            ["overlays", paths @ ..] => Some(Request::FindOverlays { paths: all(paths)? }),
             ["crash"] => Some(Request::Crash),
             ["hang"] => Some(Request::Hang),
             _ => None,
@@ -106,6 +115,17 @@ impl Event {
             Event::Ready => "ready".to_string(),
             Event::MenuShown(duration) => format!("shown\t{}", duration.as_micros()),
             Event::MenuClosed => "closed".to_string(),
+            Event::OverlayIcons { icons } => {
+                let pair = |(file, index): &(String, i32)| format!("\t{index}\t{file}");
+                format!("overlay-icons{}", icons.iter().map(pair).collect::<String>())
+            }
+            Event::Overlays { found } => {
+                let pair = |(path, overlay): &(String, Option<usize>)| {
+                    let overlay = overlay.map_or("-".to_string(), |overlay| overlay.to_string());
+                    format!("\t{overlay}\t{path}")
+                };
+                format!("overlays{}", found.iter().map(pair).collect::<String>())
+            }
             // An error message is free text, so make it fit on one line.
             Event::Failed(reason) => {
                 format!("failed\t{}", reason.replace(['\t', '\r', '\n'], " "))
@@ -121,6 +141,30 @@ impl Event {
                 Some(Event::MenuShown(Duration::from_micros(micros.parse().ok()?)))
             }
             ["closed"] => Some(Event::MenuClosed),
+            ["overlay-icons", fields @ ..] => {
+                let (pairs, []) = fields.as_chunks::<2>() else {
+                    return None;
+                };
+                let pair = |[index, file]: &[&str; 2]| {
+                    Some((file.to_string(), index.parse::<i32>().ok()?))
+                };
+                let icons = pairs.iter().map(pair).collect::<Option<Vec<_>>>()?;
+                Some(Event::OverlayIcons { icons })
+            }
+            ["overlays", fields @ ..] => {
+                let (pairs, []) = fields.as_chunks::<2>() else {
+                    return None;
+                };
+                let pair = |[overlay, path]: &[&str; 2]| {
+                    let overlay = match *overlay {
+                        "-" => None,
+                        number => Some(number.parse::<usize>().ok()?),
+                    };
+                    Some((path.to_string(), overlay))
+                };
+                let found = pairs.iter().map(pair).collect::<Option<Vec<_>>>()?;
+                Some(Event::Overlays { found })
+            }
             ["failed", reason] => Some(Event::Failed(reason.to_string())),
             _ => None,
         }
@@ -148,6 +192,7 @@ mod tests {
             Request::ChooseProgram { path: "x".to_string() },
             Request::Properties { paths: vec!["x".to_string(), "y".to_string()] },
             Request::Open { path: r"\\server\share\x".to_string() },
+            Request::FindOverlays { paths: vec!["x".to_string(), "y".to_string()] },
             Request::Crash,
             Request::Hang,
         ];
@@ -163,6 +208,9 @@ mod tests {
             Event::MenuShown(Duration::from_micros(12_345)),
             Event::MenuClosed,
             Event::Failed("not found".to_string()),
+            Event::OverlayIcons { icons: vec![] },
+            Event::OverlayIcons { icons: vec![(r"C:\a b.ico".to_string(), -3)] },
+            Event::Overlays { found: vec![("x".to_string(), None), ("y".to_string(), Some(2))] },
         ];
         for event in events {
             assert_eq!(Event::decode(&event.encode()), Some(event));
