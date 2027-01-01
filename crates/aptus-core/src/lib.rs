@@ -19,6 +19,7 @@ pub mod phone;
 pub mod programs;
 pub mod session;
 pub mod settings;
+pub mod settings_edit;
 pub mod state;
 pub mod store;
 pub mod tab_rows;

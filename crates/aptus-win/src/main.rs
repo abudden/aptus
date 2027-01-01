@@ -20,6 +20,8 @@ mod drag;
 #[cfg(windows)]
 mod external;
 #[cfg(windows)]
+mod file_chooser;
+#[cfg(windows)]
 mod helper_client;
 #[cfg(windows)]
 mod helper_process;
@@ -35,6 +37,8 @@ mod log;
 mod operation_process;
 #[cfg(windows)]
 mod operations;
+#[cfg(windows)]
+mod options;
 #[cfg(windows)]
 mod overlay_process;
 #[cfg(windows)]
@@ -82,6 +86,10 @@ const PHONE_OPTION: &str = "--phones";
 #[cfg(windows)]
 const OPERATION_OPTION: &str = "--file-operation";
 
+/// The hidden option that asks the user for a file.
+#[cfg(windows)]
+const CHOOSER_OPTION: &str = "--choose-file";
+
 /// Records how long things take in the log.
 #[cfg(windows)]
 const TIMINGS_OPTION: &str = "--timings";
@@ -113,6 +121,10 @@ fn main() {
     }
     if has(OPERATION_OPTION) {
         operation_process::run();
+        return;
+    }
+    if has(CHOOSER_OPTION) {
+        file_chooser::run(arguments.get(1));
         return;
     }
     log::record_crashes();

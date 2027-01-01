@@ -18,10 +18,11 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GetWindow, PostMessageW, SetTimer, GW_CHILD, WM_KEYDOWN, WM_SETTEXT,
+    DestroyWindow, GetWindow, PostMessageW, SetTimer, GW_CHILD, WM_CLOSE, WM_KEYDOWN, WM_SETTEXT,
 };
 
 use crate::app::{App, Options, TEST_TIMER};
+use crate::options::{Page, Switch};
 use crate::{log, shell};
 
 /// How often to look whether a step has had its effect.
@@ -508,6 +509,47 @@ const CHECKS: &[Check] = &[
         expect: |app, _| {
             app.external.settings.borrow().commands.contains_key("mine")
                 && app.external.is_available(aptus_core::programs::Program::Cygwin)
+        },
+    },
+    Check {
+        name: "changes settings in the Options window, keeping the rest",
+        act: |app, _| {
+            app.run(Command::Options);
+            for page in
+                [Page::Programs, Page::Menu(0), Page::Commands, Page::AddressBox, Page::General]
+            {
+                app.show_page(page);
+            }
+            app.change_switch(Switch::Sounds, true);
+            app.change_switch(Switch::Hidden, true);
+            app.accept_options();
+        },
+        expect: |app, folder| {
+            let text = fs::read_to_string(folder.join("aptus.toml")).unwrap_or_default();
+            (!app.has_options())
+                && app.external.settings.borrow().sounds.questions
+                && app.external.settings.borrow().commands.contains_key("mine")
+                && app.layout.borrow().show_hidden
+                && text.contains("questions = true")
+                && text.contains("file = ['mine', 'compare-to-left'")
+        },
+    },
+    Check {
+        name: "changes nothing if the Options window is cancelled",
+        act: |app, _| {
+            app.run(Command::ShowHidden);
+            app.run(Command::Options);
+            app.change_switch(Switch::Sounds, false);
+            // SAFETY: the window belongs to this program.
+            unsafe {
+                let window = crate::options::find().unwrap_or_default();
+                let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        },
+        expect: |app, _| {
+            (!app.has_options())
+                && (!app.layout.borrow().show_hidden)
+                && app.external.settings.borrow().sounds.questions
         },
     },
     Check {

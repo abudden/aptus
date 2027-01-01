@@ -112,6 +112,7 @@ pub struct App {
     pub overlays: Overlays,
     pub operations: Operations,
     pub external: External,
+    pub options: crate::options::OptionsWindow,
     pub dragging: Dragging,
     /// Files that have been cut, and so are shown faintly.
     pub cut: RefCell<HashSet<Location>>,
@@ -197,7 +198,10 @@ pub fn run(options: Options) {
         }
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
-            if crate::report::handle_key(&message) || keyboard::handle(app, &message) {
+            if crate::report::handle_key(&message)
+                || crate::options::handle_message(app, &message)
+                || keyboard::handle(app, &message)
+            {
                 continue;
             }
             let _ = TranslateMessage(&message);
@@ -260,6 +264,7 @@ impl App {
             menu_position: Cell::default(),
             menu_target: RefCell::default(),
             menu_folder: RefCell::default(),
+            options: Default::default(),
             external: External::new(settings_file),
             state_file,
             has_started: Cell::new(false),
@@ -1445,6 +1450,7 @@ impl App {
             | Command::HgWorkbench => self.run_program(command),
             Command::CreateShortcut => self.create_shortcuts(),
             Command::NewShortcut => self.new_shortcut(),
+            Command::Options => self.show_options(),
             Command::EditSettings => self.edit_settings(),
             Command::CheckPrograms => self.check_programs(),
             Command::ShowShortcuts => {
