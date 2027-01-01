@@ -9,6 +9,7 @@
 
 #[cfg(windows)]
 mod address;
+#[cfg(windows)]
 mod app;
 #[cfg(windows)]
 mod chrome;
@@ -42,6 +43,7 @@ mod overlays;
 mod phone_process;
 #[cfg(windows)]
 mod phones;
+#[cfg(windows)]
 mod pictures;
 #[cfg(windows)]
 mod popup;
