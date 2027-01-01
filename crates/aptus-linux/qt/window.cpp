@@ -509,6 +509,15 @@ void show_menu(rust::Slice<const MenuLook> items) {
     popup = new QMenu(window);
     popup->setAttribute(Qt::WA_DeleteOnClose);
     fill(popup, items, false);
+    QObject::connect(popup, &QMenu::aboutToHide, window, [] {
+        // The choice, if there is one, only arrives after this.
+        QTimer::singleShot(50, window, [] {
+            // Another menu may have opened instead.
+            if ((!popup) || (!popup->isVisible())) {
+                on_menu_closed();
+            }
+        });
+    });
     QPoint place = QCursor::pos();
     if (!window->frameGeometry().contains(place)) {
         // It was opened with the keyboard while the pointer was elsewhere.

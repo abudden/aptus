@@ -162,6 +162,8 @@ pub mod ffi {
         /// keyboard, and otherwise empty.
         fn on_command(command: &str, tree_place: &str);
         fn on_menu_choice(number: i32, is_bar: bool);
+        /// A right-click menu has gone.  This comes after any choice.
+        fn on_menu_closed();
         fn on_tab(action: &str, index: i32, other: i32);
         fn on_tree(action: &str, place: &str);
         fn on_list(action: &str, row: i32);
@@ -373,6 +375,10 @@ fn on_command(command: &str, tree_place: &str) {
         let folder = (!tree_place.is_empty()).then(|| Location::from_text(tree_place));
         app::handle(Event::Command { command, folder });
     }
+}
+
+fn on_menu_closed() {
+    app::handle(Event::MenuClosed);
 }
 
 fn on_menu_choice(number: i32, is_bar: bool) {

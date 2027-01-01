@@ -80,6 +80,8 @@ pub enum Event {
         number: usize,
         is_bar: bool,
     },
+    /// A right-click menu has gone, whether or not anything was chosen.
+    MenuClosed,
     Tab {
         action: TabAction,
         index: usize,
@@ -304,6 +306,8 @@ pub struct App {
     menu_actions: Vec<Action>,
     /// The folder whose menu is open, if it is not the one being viewed.
     pub menu_folder: Option<Location>,
+    /// The folder in the list whose menu is open.  It is also selected.
+    menu_item: Option<Location>,
     pub operations: Operations,
     /// The window has been closed, but files are still being changed.
     is_closed: bool,
@@ -366,6 +370,7 @@ pub fn create(options: Options) {
         bar_actions: Vec::new(),
         menu_actions: Vec::new(),
         menu_folder: None,
+        menu_item: None,
         operations: Operations::default(),
         is_closed: false,
         edited_tab: None,
@@ -428,8 +433,9 @@ impl App {
                 if let Some(action) = actions.get(number).cloned() {
                     self.act(action);
                 }
-                self.menu_folder = None;
+                self.forget_menu();
             }
+            Event::MenuClosed => self.forget_menu(),
             Event::Tab { action, index } => self.tab_event(action, index),
             Event::Tree { action, place } => self.tree_event(action, place),
             Event::List { action, row } => self.list_event(action, row),
@@ -1160,6 +1166,7 @@ impl App {
                 set_open(self, !is_open);
             }
             TreeAction::Menu => {
+                self.forget_menu();
                 self.menu_folder = Some(place);
                 self.show_context_menu();
             }
@@ -1176,7 +1183,14 @@ impl App {
                 let item = self.item_at(row).filter(|(_, entry)| entry.is_folder);
                 self.open_in_new_tabs(item.into_iter().map(|(folder, _)| folder).collect());
             }
-            ListAction::Menu | ListAction::BackgroundMenu => self.show_context_menu(),
+            ListAction::Menu | ListAction::BackgroundMenu => {
+                self.forget_menu();
+                self.menu_item = match self.selection().as_slice() {
+                    [(folder, entry)] if entry.is_folder => Some(folder.clone()),
+                    _ => None,
+                };
+                self.show_context_menu();
+            }
             ListAction::Selected => {
                 self.message = None;
                 self.show_status();
@@ -1192,6 +1206,7 @@ impl App {
     // ----- Menus -----
 
     fn open_bar_menu(&mut self, index: usize) -> Vec<ffi::MenuLook> {
+        self.forget_menu();
         let named = |place: &Location| (self.short_name(place), self.place_name(place));
         let places: Vec<(String, String)> = self.bookmarks.favourites.iter().map(named).collect();
         let names = bookmarks::menu_names(&places).into_iter();
@@ -1210,6 +1225,12 @@ impl App {
         let (looks, actions) = self.describe_menu(&items);
         self.menu_actions = actions;
         ffi::show_menu(&looks);
+    }
+
+    /// From now on, commands apply to what is selected in the list.
+    fn forget_menu(&mut self) {
+        self.menu_folder = None;
+        self.menu_item = None;
     }
 
     fn show_context_menu(&mut self) {
@@ -1311,6 +1332,13 @@ impl App {
 
     /// The folder whose menu is open, or the one being viewed.
     fn chosen_folder(&self) -> Location {
+        let chosen = self.menu_folder.as_ref().or(self.menu_item.as_ref());
+        chosen.cloned().unwrap_or_else(|| self.location())
+    }
+
+    /// On a folder in the tree, paste into that folder.  Otherwise paste into
+    /// the current one, whatever is selected.
+    fn paste_folder(&self) -> Location {
         self.menu_folder.clone().unwrap_or_else(|| self.location())
     }
 
@@ -1345,7 +1373,7 @@ impl App {
             Command::Undo => self.undo_text().is_some(),
             Command::NewFolder | Command::NewTextFile => pane.location != Location::ThisPc,
             Command::Paste => {
-                (self.chosen_folder() != Location::ThisPc) && ffi::clipboard_has_files()
+                (self.paste_folder() != Location::ThisPc) && ffi::clipboard_has_files()
             }
             Command::Cut | Command::Copy | Command::Delete | Command::DeletePermanently => {
                 !self.selection().is_empty()
@@ -1473,10 +1501,7 @@ impl App {
                 self.open_in_new_tabs(folders.map(|(folder, _)| folder).collect());
             }
             Command::ToggleFavourite | Command::TogglePin => {
-                let folder = self.selection().into_iter().find(|(_, entry)| entry.is_folder);
-                let folder = folder
-                    .filter(|_| self.menu_folder.is_some())
-                    .map_or_else(|| self.chosen_folder(), |(folder, _)| folder);
+                let folder = self.chosen_folder();
                 let list = if command == Command::TogglePin {
                     &mut self.bookmarks.pinned
                 } else {
@@ -1492,7 +1517,7 @@ impl App {
             Command::Undo => self.undo(),
             Command::Cut => self.copy_selection(true),
             Command::Copy => self.copy_selection(false),
-            Command::Paste => self.paste_into(&self.chosen_folder()),
+            Command::Paste => self.paste_into(&self.paste_folder()),
             Command::CopyAsPath => self.copy_as_path(),
             Command::Delete => self.delete_selection(false),
             Command::DeletePermanently => self.delete_selection(true),

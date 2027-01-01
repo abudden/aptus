@@ -344,6 +344,14 @@ const CHECKS: &[Check] = &[
         },
     },
     Check {
+        name: "forgets the folder whose menu was closed",
+        act: |folder| {
+            app::handle(Event::Tree { action: TreeAction::Menu, place: at(folder, "other/sub") });
+            app::handle(Event::MenuClosed);
+        },
+        expect: |app, _| app.selection().is_empty() && app.menu_folder.is_none(),
+    },
+    Check {
         name: "creates a link",
         act: |_| {
             select(&["inside.txt"]);
