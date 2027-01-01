@@ -7,11 +7,15 @@ mod app;
 #[cfg(target_os = "linux")]
 mod bridge;
 #[cfg(target_os = "linux")]
+mod change;
+#[cfg(target_os = "linux")]
 mod files;
 #[cfg(target_os = "linux")]
 mod io;
 #[cfg(target_os = "linux")]
 mod launch;
+#[cfg(target_os = "linux")]
+mod operations;
 #[cfg(target_os = "linux")]
 mod self_test;
 #[cfg(target_os = "linux")]

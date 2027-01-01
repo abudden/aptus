@@ -14,7 +14,7 @@ fn main() {
         .atleast_version("6.4")
         .probe("Qt6Widgets")
         .expect("Qt 6.4 or later is needed: see docs/building.md");
-    let sources = ["window.cpp", "list.cpp", "tree.cpp", "tabs.cpp", "theme.cpp"];
+    let sources = ["window.cpp", "list.cpp", "tree.cpp", "tabs.cpp", "theme.cpp", "files.cpp"];
     cxx_build::bridge("src/bridge.rs")
         .files(sources.iter().map(|name| format!("qt/{name}")))
         .includes(&qt.include_paths)

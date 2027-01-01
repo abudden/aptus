@@ -7,6 +7,7 @@
 #include <QPainter>
 #include <QToolTip>
 
+#include "files.h"
 #include "theme.h"
 
 namespace aptus {
@@ -25,10 +26,13 @@ constexpr int GAP = 2;
 constexpr int STRIP_MARGIN = 4;
 constexpr int NEW_TAB_WIDTH = 26;
 constexpr int CLOSE_WIDTH = 18;
+/// How long to hold files over a tab to go to it.
+constexpr int HOLD_MS = 700;
 } // namespace
 
 Tabs::Tabs(QWidget *parent) : QWidget(parent) {
     setMouseTracking(true);
+    setAcceptDrops(true);
     QSizePolicy policy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     policy.setHeightForWidth(true);
     setSizePolicy(policy);
@@ -258,6 +262,54 @@ bool Tabs::event(QEvent *event) {
         return true;
     }
     return QWidget::event(event);
+}
+
+// ----- Dropping files -----
+
+void Tabs::dragEnterEvent(QDragEnterEvent *event) { files_entered(event); }
+
+void Tabs::dragMoveEvent(QDragMoveEvent *event) {
+    DropPlace place;
+    pointer_ = event->position().toPoint();
+    place.tab = tab_at(pointer_);
+    if (place.tab != held_) {
+        held_ = place.tab;
+        hold_.start(HOLD_MS, this);
+        update();
+    }
+    if (place.tab < 0) {
+        event->ignore();
+    } else {
+        files_moved(event, place);
+    }
+}
+
+void Tabs::timerEvent(QTimerEvent *event) {
+    if (event->timerId() != hold_.timerId()) {
+        QWidget::timerEvent(event);
+        return;
+    }
+    hold_.stop();
+    if (held_ >= 0) {
+        on_tab("activate", held_, 0);
+    }
+}
+
+void Tabs::dragLeaveEvent(QDragLeaveEvent *) {
+    hold_.stop();
+    held_ = -1;
+    pointer_ = QPoint(-1, -1);
+    update();
+}
+
+void Tabs::dropEvent(QDropEvent *event) {
+    hold_.stop();
+    held_ = -1;
+    DropPlace place;
+    place.tab = tab_at(event->position().toPoint());
+    if (place.tab >= 0) {
+        files_dropped(event, place);
+    }
 }
 
 // ----- Editing a title -----

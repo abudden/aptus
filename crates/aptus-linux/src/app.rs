@@ -16,7 +16,9 @@ use aptus_core::linux_places::{DriveKind, UserFolder};
 use aptus_core::listings::{Failure, Listings};
 use aptus_core::location::Location;
 use aptus_core::menu::{self, Action, MenuItem};
+use aptus_core::operation::Effect;
 use aptus_core::session::{Memory, Session, Step, Tab};
+use aptus_core::settings::Settings;
 use aptus_core::state::{Layout, State, WindowPlacement};
 use aptus_core::system::System;
 use aptus_core::tree::{self, NodeState, TreeRow};
@@ -34,6 +36,7 @@ use crate::address::{self, Found};
 use crate::bridge::{ffi, ListData};
 use crate::files;
 use crate::io::{self, Drive, Io, Job, Reply};
+use crate::operations::{Finished, Operations, PROGRESS_INTERVAL};
 use crate::watch::{Changed, Watcher};
 
 /// How long to collect changes before reading the folders again.
@@ -77,6 +80,8 @@ pub enum Event {
         number: usize,
         is_bar: bool,
     },
+    /// A right-click menu has gone, whether or not anything was chosen.
+    MenuClosed,
     Tab {
         action: TabAction,
         index: usize,
@@ -96,6 +101,26 @@ pub enum Event {
     AddressLeft,
     /// The user has finished editing the title of a tab.
     Edited(String),
+    /// A background thread has changed a file, or needs to ask something.
+    Finished(Finished),
+    Answered {
+        number: i32,
+        button: usize,
+        is_for_all: bool,
+    },
+    CancelOperation(i32),
+    ClipboardChanged,
+    /// A new name was typed for a file.
+    NameEntered {
+        name: String,
+        has_left: bool,
+    },
+    /// Files are being dragged over the window.
+    Drag(String),
+    Drop {
+        folder: Location,
+        effect: Effect,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -184,17 +209,22 @@ pub fn with<T>(act: impl FnOnce(&mut App) -> T) -> T {
     result
 }
 
+/// Asks the application something, unless it is busy with an event.
+pub fn ask<T>(look: impl FnOnce(&App) -> T) -> Option<T> {
+    APP.with(|app| app.try_borrow().ok()?.as_ref().map(look))
+}
+
 /// Text from the language file.
 pub fn text(key: &str) -> &'static str {
     let text = Text::ALL.iter().find(|text| text.key() == key);
     TRANSLATIONS.with(|translations| text.map_or("", |text| translations.get(*text)))
 }
 
-fn say(text: Text) -> String {
+pub fn say(text: Text) -> String {
     TRANSLATIONS.with(|translations| translations.get(text).to_string())
 }
 
-fn say_with(text: Text, values: &[(&str, &str)]) -> String {
+pub fn say_with(text: Text, values: &[(&str, &str)]) -> String {
     TRANSLATIONS.with(|translations| translations.format(text, values))
 }
 
@@ -257,7 +287,7 @@ pub struct App {
     pub layout: Layout,
     pub bookmarks: Bookmarks,
     pub listings: Listings,
-    io: Io,
+    pub io: Io,
     watcher: Watcher,
     drives: Vec<Drive>,
     user_folders: Vec<UserFolder>,
@@ -275,7 +305,12 @@ pub struct App {
     bar_actions: Vec<Action>,
     menu_actions: Vec<Action>,
     /// The folder whose menu is open, if it is not the one being viewed.
-    menu_folder: Option<Location>,
+    pub menu_folder: Option<Location>,
+    /// The folder in the list whose menu is open.  It is also selected.
+    menu_item: Option<Location>,
+    pub operations: Operations,
+    /// The window has been closed, but files are still being changed.
+    is_closed: bool,
     /// The tab whose title is being edited.
     edited_tab: Option<usize>,
     has_started: bool,
@@ -335,6 +370,9 @@ pub fn create(options: Options) {
         bar_actions: Vec::new(),
         menu_actions: Vec::new(),
         menu_folder: None,
+        menu_item: None,
+        operations: Operations::default(),
+        is_closed: false,
         edited_tab: None,
         has_started: false,
         state_file,
@@ -358,13 +396,26 @@ impl App {
                     self.session.open_in_new_tab(Location::from_text(&folder));
                 }
                 self.show();
+                self.is_closed = false;
                 ffi::come_forward(&token);
                 // If the other copy has given up, there is nobody to tell.
                 let _ = connection.write_all(b"1");
             }
             Event::Timer => self.time_has_passed(),
             Event::Activated => self.check_all(),
-            Event::Closing => self.save_finally(),
+            Event::Closing => {
+                self.is_closed = true;
+                self.stop_if_closed();
+            }
+            Event::Finished(finished) => self.change_finished(finished),
+            Event::Answered { number, button, is_for_all } => {
+                self.question_answered(number, button, is_for_all);
+            }
+            Event::CancelOperation(number) => self.cancel_operation(number),
+            Event::ClipboardChanged => self.clipboard_changed(),
+            Event::NameEntered { name, has_left } => self.name_entered(&name, has_left),
+            Event::Drag(uris) => self.drag_started(&uris),
+            Event::Drop { folder, effect } => self.dropped(&folder, effect),
             Event::Layout { tree_width, columns } => {
                 self.layout.tree_width = tree_width;
                 if let Ok(columns) = columns.try_into() {
@@ -382,8 +433,9 @@ impl App {
                 if let Some(action) = actions.get(number).cloned() {
                     self.act(action);
                 }
-                self.menu_folder = None;
+                self.forget_menu();
             }
+            Event::MenuClosed => self.forget_menu(),
             Event::Tab { action, index } => self.tab_event(action, index),
             Event::Tree { action, place } => self.tree_event(action, place),
             Event::List { action, row } => self.list_event(action, row),
@@ -419,13 +471,17 @@ impl App {
     fn set_timer(&self) {
         let pending = self.pending_address.as_ref().map(|pending| pending.until);
         let others = [self.changed_at, self.save_at, pending];
-        let next = others.into_iter().flatten().fold(self.check_at, Instant::min);
+        let mut next = others.into_iter().flatten().fold(self.check_at, Instant::min);
+        if self.operations.is_busy() {
+            next = next.min(Instant::now() + PROGRESS_INTERVAL);
+        }
         let wait = next.saturating_duration_since(Instant::now());
         // Rounding down would only mean being told too early.
         ffi::set_timer(wait.as_millis() as i32 + 1);
     }
 
     fn time_has_passed(&mut self) {
+        self.show_progress();
         let now = Instant::now();
         let is_due = |time: Option<Instant>| time.is_some_and(|time| time <= now);
         if is_due(self.changed_at) {
@@ -480,6 +536,21 @@ impl App {
             session: self.session.clone(),
         };
         state.to_text().map_err(|error| files::log(&format!("Could not save: {error}"))).ok()
+    }
+
+    /// Ends Aptus if its window has been closed, but not in the middle of
+    /// changing files.  Their progress stays on screen.
+    pub fn stop_if_closed(&mut self) {
+        if !self.is_closed {
+            return;
+        }
+        if self.operations.is_busy() {
+            // In case the computer is turned off before the end.
+            self.save_soon();
+        } else {
+            self.save_finally();
+            ffi::stop();
+        }
     }
 
     /// Saves everything before returning, because Aptus is about to end.
@@ -815,6 +886,8 @@ impl App {
         let column = COLUMNS.iter().position(|key| *key == sort.key).unwrap_or_default() as i32;
         ffi::show_list(Box::new(ListData(files.clone())), &state, column, sort.descending);
         self.shown = Some(Shown { tab, location, entries, arrangement, files });
+        self.refresh_cut();
+        self.select_awaited();
     }
 
     /// The names in the list, for the self-test.
@@ -837,6 +910,28 @@ impl App {
     /// The message in the status bar, if there is one.
     pub fn message(&self) -> Option<&str> {
         self.message.as_ref().map(|(message, _)| message.as_str())
+    }
+
+    /// Shows the files that have been cut faintly.
+    pub fn refresh_cut(&self) {
+        let cut = &self.operations.cut;
+        let here = self.location();
+        let names = cut.iter().filter(|place| place.parent().as_ref() == Some(&here));
+        let files = self.shown.as_ref().map(|shown| &shown.files);
+        let row = |place: &Location| Some(files?.row_of(place.name()?)? as i32);
+        ffi::show_cut(&names.filter_map(row).collect::<Vec<i32>>());
+    }
+
+    /// The folder that files would be dropped in.  See `bridge.rs`.
+    pub fn drop_folder(&self, place: &str, tab: i32, row: i32) -> Option<Location> {
+        if !place.is_empty() {
+            return Some(Location::from_text(place));
+        }
+        if let Ok(tab) = usize::try_from(tab) {
+            return self.session.tabs().get(tab).map(|tab| tab.pane().location.clone());
+        }
+        let item = self.item_at(row).filter(|(_, entry)| entry.is_folder);
+        Some(item.map_or_else(|| self.location(), |(folder, _)| folder))
     }
 
     fn show_buttons(&self) {
@@ -916,7 +1011,7 @@ impl App {
     }
 
     /// The short name of a place, without the folders leading to it.
-    fn short_name(&self, location: &Location) -> String {
+    pub fn short_name(&self, location: &Location) -> String {
         let drive =
             self.drives.iter().find(|drive| Some(drive.path.as_str()) == location.as_path());
         let name = match drive {
@@ -1071,6 +1166,7 @@ impl App {
                 set_open(self, !is_open);
             }
             TreeAction::Menu => {
+                self.forget_menu();
                 self.menu_folder = Some(place);
                 self.show_context_menu();
             }
@@ -1087,7 +1183,14 @@ impl App {
                 let item = self.item_at(row).filter(|(_, entry)| entry.is_folder);
                 self.open_in_new_tabs(item.into_iter().map(|(folder, _)| folder).collect());
             }
-            ListAction::Menu | ListAction::BackgroundMenu => self.show_context_menu(),
+            ListAction::Menu | ListAction::BackgroundMenu => {
+                self.forget_menu();
+                self.menu_item = match self.selection().as_slice() {
+                    [(folder, entry)] if entry.is_folder => Some(folder.clone()),
+                    _ => None,
+                };
+                self.show_context_menu();
+            }
             ListAction::Selected => {
                 self.message = None;
                 self.show_status();
@@ -1103,6 +1206,7 @@ impl App {
     // ----- Menus -----
 
     fn open_bar_menu(&mut self, index: usize) -> Vec<ffi::MenuLook> {
+        self.forget_menu();
         let named = |place: &Location| (self.short_name(place), self.place_name(place));
         let places: Vec<(String, String)> = self.bookmarks.favourites.iter().map(named).collect();
         let names = bookmarks::menu_names(&places).into_iter();
@@ -1123,6 +1227,12 @@ impl App {
         ffi::show_menu(&looks);
     }
 
+    /// From now on, commands apply to what is selected in the list.
+    fn forget_menu(&mut self) {
+        self.menu_folder = None;
+        self.menu_item = None;
+    }
+
     fn show_context_menu(&mut self) {
         let items = self.context_menu();
         self.show_menu(items);
@@ -1130,13 +1240,26 @@ impl App {
 
     /// The menu for whatever was clicked.
     fn context_menu(&self) -> Vec<MenuItem> {
-        use Command::*;
-        let commands: &[Command] = if self.selection().is_empty() {
-            &[Refresh, OpenInExplorer, ToggleFavourite, TogglePin]
-        } else {
-            &[Open, OpenInNewTab, CopyAsPath]
+        let items: Vec<(Location, bool)> = self
+            .selection()
+            .into_iter()
+            .map(|(location, entry)| (location, entry.is_folder))
+            .collect();
+        let translations = Translations::uk_english(System::Linux);
+        let context = menu::Context {
+            translations: &translations,
+            settings: &Settings::default(),
+            items: &items,
+            handlers: &[],
+            usual_handler: None,
+            nodus_is_usual: false,
+            nodus_handler: None,
+            left: None,
+            is_available: &|_| false,
+            is_on_phone: false,
+            system: System::Linux,
         };
-        commands.iter().copied().map(MenuItem::Command).collect()
+        context.menu()
     }
 
     /// Writes out a menu for the window, with what each item does.
@@ -1209,12 +1332,21 @@ impl App {
 
     /// The folder whose menu is open, or the one being viewed.
     fn chosen_folder(&self) -> Location {
+        let chosen = self.menu_folder.as_ref().or(self.menu_item.as_ref());
+        chosen.cloned().unwrap_or_else(|| self.location())
+    }
+
+    /// On a folder in the tree, paste into that folder.  Otherwise paste into
+    /// the current one, whatever is selected.
+    fn paste_folder(&self) -> Location {
         self.menu_folder.clone().unwrap_or_else(|| self.location())
     }
 
-    fn command_text(&self, command: Command) -> String {
+    pub fn command_text(&self, command: Command) -> String {
         let folder = self.chosen_folder();
+        let undo = self.undo_text().filter(|_| command == Command::Undo);
         let text = match command {
+            _ if undo.is_some() => return undo.map(say).unwrap_or_default(),
             Command::LockTab if self.session.tab().locked => Text::UnlockTab,
             Command::ToggleFavourite if self.bookmarks.favourites.contains(&folder) => {
                 Text::RemoveFavourite
@@ -1238,6 +1370,15 @@ impl App {
             Command::Up => pane.location.parent().is_some(),
             Command::CloseTab => (!tab.locked) && (self.session.tabs().len() > 1),
             Command::UndoCloseTab => self.session.can_undo_close(),
+            Command::Undo => self.undo_text().is_some(),
+            Command::NewFolder | Command::NewTextFile => pane.location != Location::ThisPc,
+            Command::Paste => {
+                (self.paste_folder() != Location::ThisPc) && ffi::clipboard_has_files()
+            }
+            Command::Cut | Command::Copy | Command::Delete | Command::DeletePermanently => {
+                !self.selection().is_empty()
+            }
+            Command::Rename => self.selection().len() == 1,
             _ => is_written(command),
         };
         let tick = match command {
@@ -1360,10 +1501,7 @@ impl App {
                 self.open_in_new_tabs(folders.map(|(folder, _)| folder).collect());
             }
             Command::ToggleFavourite | Command::TogglePin => {
-                let folder = self.selection().into_iter().find(|(_, entry)| entry.is_folder);
-                let folder = folder
-                    .filter(|_| self.menu_folder.is_some())
-                    .map_or_else(|| self.chosen_folder(), |(folder, _)| folder);
+                let folder = self.chosen_folder();
                 let list = if command == Command::TogglePin {
                     &mut self.bookmarks.pinned
                 } else {
@@ -1373,12 +1511,24 @@ impl App {
                 self.show_known();
                 self.save_soon();
             }
+            Command::NewFolder => self.create_item(true),
+            Command::NewTextFile => self.create_item(false),
+            Command::CreateShortcut => self.create_links(),
+            Command::Undo => self.undo(),
+            Command::Cut => self.copy_selection(true),
+            Command::Copy => self.copy_selection(false),
+            Command::Paste => self.paste_into(&self.paste_folder()),
+            Command::CopyAsPath => self.copy_as_path(),
+            Command::Delete => self.delete_selection(false),
+            Command::DeletePermanently => self.delete_selection(true),
+            Command::Rename => self.start_renaming(),
+            Command::Properties => self.show_properties(),
             Command::ShowShortcuts => {
-                ffi::show_report(&self.command_text(command), &self.shortcuts_report());
+                ffi::show_report(0, &self.command_text(command), &self.shortcuts_report());
             }
             Command::About => {
                 let text = say_with(Text::AboutText, &[("version", env!("APTUS_VERSION"))]);
-                ffi::show_report(&self.command_text(command), &text.replace('|', "\n\n"));
+                ffi::show_report(0, &self.command_text(command), &text.replace('|', "\n\n"));
             }
             _ => {}
         }
@@ -1494,22 +1644,7 @@ impl App {
 /// Whether a command has been written yet for Linux.
 fn is_written(command: Command) -> bool {
     use Command::*;
-    !matches!(
-        command,
-        NewFolder
-            | NewTextFile
-            | Properties
-            | Undo
-            | Cut
-            | Copy
-            | Paste
-            | Delete
-            | DeletePermanently
-            | Rename
-            | CopyAsPath
-            | EditSettings
-            | CheckPrograms
-    )
+    !matches!(command, EditSettings | CheckPrograms)
 }
 
 fn drive_name(drive: &Drive) -> String {
