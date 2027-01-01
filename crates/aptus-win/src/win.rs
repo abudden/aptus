@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::path::Path;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::COLORREF;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     DrawTextW, SelectObject, SetBkMode, SetTextColor, DRAW_TEXT_FORMAT, HDC, HFONT, TRANSPARENT,
 };
@@ -85,6 +85,12 @@ pub fn draw_text(
         DrawTextW(dc, &mut buffer, &mut area, format);
         SelectObject(dc, previous);
     }
+}
+
+/// The position in a mouse message, which may be negative.
+pub fn position_of(lparam: LPARAM) -> POINT {
+    let part = |shift: u32| ((lparam.0 >> shift) & 0xFFFF) as u16 as i16 as i32;
+    POINT { x: part(0), y: part(16) }
 }
 
 /// The text in an edit control.

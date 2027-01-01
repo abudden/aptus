@@ -39,6 +39,7 @@ define_commands! {
     Refresh => "refresh", ["F5"];
     EditAddress => "edit-address", ["Alt+D", "Ctrl+E"];
     SelectAll => "select-all", ["Ctrl+A"];
+    ShowTree => "show-tree", ["F9"];
     ShowHidden => "show-hidden", ["Ctrl+H"];
     DarkMode => "dark-mode", [];
     SortByName => "sort-by-name", [];

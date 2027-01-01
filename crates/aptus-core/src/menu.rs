@@ -64,7 +64,7 @@ pub fn menu_bar() -> Vec<(Text, Vec<MenuItem>)> {
             Text::MenuView,
             groups(vec![
                 vec![sort_by(), group_by()],
-                commands(&[ShowHidden, DarkMode]),
+                commands(&[ShowTree, ShowHidden, DarkMode]),
                 commands(&[Back, Forward, Up, Refresh]),
                 commands(&[NextTab, PreviousTab]),
             ]),

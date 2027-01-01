@@ -29,6 +29,7 @@ command.up = Up
 command.refresh = Refresh
 command.edit-address = Edit address
 command.select-all = Select all
+command.show-tree = Show directory tree
 command.show-hidden = Show hidden files
 command.dark-mode = Dark mode
 command.sort-by-name = Name

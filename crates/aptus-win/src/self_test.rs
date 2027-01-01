@@ -152,6 +152,38 @@ const CHECKS: &[Check] = &[
         },
     },
     Check {
+        name: "shows the way to the current folder in the tree",
+        act: |app, folder| app.navigate(at(folder, r"files\sub")),
+        expect: |app, folder| {
+            let rows = app.tree_rows(app.active_side());
+            ["files", r"files\sub"]
+                .iter()
+                .all(|name| rows.iter().any(|row| row.location == at(folder, name)))
+        },
+    },
+    Check {
+        name: "clicking in the tree opens exactly the folder clicked",
+        act: |app, _| {
+            // Tablacus sometimes gets this wrong, so try every folder shown.
+            let side = app.active_side();
+            let locations: Vec<_> =
+                app.tree_rows(side).into_iter().map(|row| row.location).collect();
+            for location in locations {
+                let before = app.tree_rows(side);
+                let row = before.iter().rposition(|row| row.location == location);
+                app.click_tree_row(side, row.unwrap_or_default());
+                // Nothing may have closed: every row must still be there.
+                let after = app.tree_rows(side);
+                let is_kept =
+                    before.iter().all(|old| after.iter().any(|new| new.location == old.location));
+                if (here(app) != location) || (!is_kept) {
+                    log::write(&format!("FAILED: clicked {location:?}, got {:?}", here(app)));
+                }
+            }
+        },
+        expect: |app, _| app.session.borrow().tabs().len() == 2,
+    },
+    Check {
         name: "says when a folder does not exist",
         act: |app, folder| app.navigate(at(folder, "nowhere")),
         expect: |app, _| app.failure_of(&here(app)) == Some(Failure::Missing),

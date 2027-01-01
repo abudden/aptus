@@ -50,7 +50,6 @@ pub struct Memory {
     pub selected: Vec<String>,
     pub focused: Option<String>,
     pub top_row: usize,
-    pub tree_top_row: usize,
 }
 
 impl Pane {
@@ -88,8 +87,7 @@ impl Pane {
     /// Forgets the old selection.  After going up, the folder just left is
     /// selected instead, to show where the user came from.
     fn remember_arrival(&mut self, previous: &Location) {
-        let tree_top_row = self.memory.tree_top_row;
-        self.memory = Memory { tree_top_row, ..Memory::default() };
+        self.memory = Memory::default();
         let came_from = std::iter::once(previous.clone())
             .chain(previous.ancestors())
             .find(|place| place.parent().as_ref() == Some(&self.location));

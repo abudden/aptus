@@ -21,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::app::{App, APP, WM_SKIP_HEADING};
 use crate::io::Job;
 use crate::shell;
+use crate::tree_view::Tree;
 use crate::win::{draw_text, send, HANDLED};
 
 /// The columns, with the order each one sorts by.
@@ -37,6 +38,7 @@ const SIZE_COLUMN: usize = 3;
 #[derive(Default)]
 pub struct Side {
     pub list: Cell<HWND>,
+    pub tree: Tree,
     shown: RefCell<Shown>,
     /// Set while the selection is being changed by the program, not the user.
     is_updating: Cell<bool>,
@@ -138,7 +140,6 @@ impl App {
                 selected: self.selected_rows(index).into_iter().filter_map(name).collect(),
                 focused: usize::try_from(focused).ok().and_then(name),
                 top_row: send(list, LVM_GETTOPINDEX, 0, 0) as usize,
-                tree_top_row: 0,
             };
             memories.push((index, location.clone(), memory));
         }
@@ -146,8 +147,7 @@ impl App {
         for (index, location, memory) in memories {
             let pane = session.tab_mut().panes.get_mut(index);
             if let Some(pane) = pane.filter(|pane| pane.location == location) {
-                let tree_top_row = pane.memory.tree_top_row;
-                pane.memory = Memory { tree_top_row, ..memory };
+                pane.memory = memory;
             }
         }
     }
@@ -316,6 +316,9 @@ impl App {
 
     /// The selected files and folders on the active side.
     pub fn selection(&self) -> Vec<(Location, Entry)> {
+        if let Some(target) = self.tree_target() {
+            return vec![target];
+        }
         let index = self.active_side();
         let rows = self.selected_rows(index);
         let shown = self.sides[index].shown.borrow();
@@ -613,7 +616,7 @@ impl App {
 }
 
 /// Copies text into a fixed-size buffer supplied by Windows.
-unsafe fn write_text(text: &str, target: PWSTR, capacity: usize) {
+pub unsafe fn write_text(text: &str, target: PWSTR, capacity: usize) {
     if target.is_null() || (capacity == 0) {
         return;
     }

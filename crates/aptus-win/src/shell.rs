@@ -15,11 +15,13 @@ use windows::Win32::Storage::FileSystem::{
     FileTimeToLocalFileTime, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES,
 };
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Time::FileTimeToSystemTime;
 use windows::Win32::UI::Controls::HIMAGELIST;
 use windows::Win32::UI::Shell::{
-    SHGetFileInfoW, SHFILEINFOW, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_TYPENAME,
-    SHGFI_USEFILEATTRIBUTES,
+    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
+    FOLDERID_Videos, SHGetFileInfoW, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY, SHFILEINFOW,
+    SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
 
@@ -162,6 +164,29 @@ pub fn drives() -> Vec<Drive> {
             Drive { location: Location::Path(path), letter, kind, label }
         })
         .collect()
+}
+
+/// The user's own folders, wherever they have been moved to.
+pub fn known_places() -> Vec<Location> {
+    [
+        FOLDERID_Desktop,
+        FOLDERID_Documents,
+        FOLDERID_Downloads,
+        FOLDERID_Music,
+        FOLDERID_Pictures,
+        FOLDERID_Videos,
+    ]
+    .iter()
+    .filter_map(|id| {
+        // SAFETY: Windows allocates the text, which is freed after copying.
+        unsafe {
+            let text = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None).ok()?;
+            let path = text.to_string().ok();
+            CoTaskMemFree(Some(text.0 as *const _));
+            path.map(Location::Path)
+        }
+    })
+    .collect()
 }
 
 fn volume_name(path: &str) -> Option<String> {

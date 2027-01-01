@@ -38,7 +38,7 @@ use crate::list::{list_procedure, Side, COLUMNS};
 use crate::popup::Menus;
 use crate::shell::{Drive, DriveKind, TypeCache};
 use crate::theme::{self, Fonts, Theme};
-use crate::win::{self, pointer, receive, send, wide, Mailbox, HANDLED};
+use crate::win::{self, pointer, position_of, receive, send, wide, Mailbox, HANDLED};
 use crate::{clipboard, keyboard, log};
 
 const WM_IO_REPLY: u32 = WM_APP + 1;
@@ -89,6 +89,8 @@ pub struct App {
     io: RefCell<Option<Rc<Io>>>,
     pub listings: RefCell<Listings>,
     drives: RefCell<Vec<Drive>>,
+    /// The user's own folders, at the top of the tree.
+    pub places: RefCell<Vec<Location>>,
 
     pub session: RefCell<Session>,
     pub layout: RefCell<Layout>,
@@ -96,6 +98,8 @@ pub struct App {
     pub message: RefCell<Option<String>>,
     /// Where the last right-click menu appeared.
     pub menu_position: Cell<POINT>,
+    /// The folder in the tree whose menu is open.
+    pub menu_target: RefCell<Option<Location>>,
     state_file: PathBuf,
     has_started: Cell<bool>,
     /// Whether Alt has been used in a shortcut since it was pressed.
@@ -185,10 +189,12 @@ impl App {
             io: RefCell::new(None),
             listings: RefCell::default(),
             drives: RefCell::default(),
+            places: RefCell::default(),
             session: RefCell::new(state.session),
             layout: RefCell::new(state.layout),
             message: RefCell::new(None),
             menu_position: Cell::default(),
+            menu_target: RefCell::default(),
             state_file,
             has_started: Cell::new(false),
             alt_was_used: Cell::new(false),
@@ -276,6 +282,7 @@ impl App {
         self.window.set(window);
         self.address.set(self.create_child(w!("EDIT"), ES_AUTOHSCROLL as u32)?);
         for (index, side) in self.sides.iter().enumerate() {
+            side.tree.control.set(self.create_tree(index)?);
             side.list.set(self.create_list(index)?);
         }
         self.apply_theme();
@@ -378,8 +385,10 @@ impl App {
         let fonts = Rc::new(Fonts::new(dpi));
         // Keep the old fonts alive until every control has the new ones.
         let old_fonts = self.fonts.replace(fonts.clone());
-        for control in [self.address.get(), self.sides[0].list.get(), self.sides[1].list.get()] {
-            send(control, WM_SETFONT, fonts.regular.0 as usize, 1);
+        send(self.address.get(), WM_SETFONT, fonts.regular.0 as usize, 1);
+        for side in &self.sides {
+            send(side.list.get(), WM_SETFONT, fonts.regular.0 as usize, 1);
+            send(side.tree.control.get(), WM_SETFONT, fonts.regular.0 as usize, 1);
         }
         drop(old_fonts);
         self.arrange();
@@ -401,7 +410,37 @@ impl App {
 
     /// Where one side's list of files goes.
     pub fn list_area(&self, side: usize) -> RECT {
-        self.side_area(side)
+        let area = self.side_area(side);
+        RECT { left: self.splitter_area(side).map_or(area.left, |splitter| splitter.right), ..area }
+    }
+
+    /// Where one side's directory tree goes, if it is shown.
+    fn tree_area(&self, side: usize) -> Option<RECT> {
+        let splitter = self.splitter_area(side)?;
+        Some(RECT { right: splitter.left, ..self.side_area(side) })
+    }
+
+    /// The narrow gap between the tree and the list, which can be dragged.
+    pub fn splitter_area(&self, side: usize) -> Option<RECT> {
+        if !self.session.borrow().tab().tree_visible {
+            return None;
+        }
+        let area = self.side_area(side);
+        let (wanted, gap) = (self.scale(self.layout.borrow().tree_width), self.scale(4));
+        // Always leave some of both sides visible.
+        let widest = ((area.right - area.left) * 3) / 4;
+        let left = area.left + wanted.min(widest);
+        Some(RECT { left, right: left + gap, ..area })
+    }
+
+    /// Changes the width of the trees while the gap is dragged.
+    pub fn splitter_dragged(&self, side: usize, x: i32) {
+        const NARROWEST: i32 = 80;
+        const WIDEST: i32 = 1200;
+        let width = ((x - self.side_area(side).left) * 96) / (self.dpi.get() as i32);
+        self.layout.borrow_mut().tree_width = width.clamp(NARROWEST, WIDEST);
+        self.arrange();
+        self.save_soon();
     }
 
     /// Moves the controls to suit the window and the active tab.
@@ -430,6 +469,12 @@ impl App {
                 .location_of(index)
                 .is_some_and(|location| self.failure_of(&location).is_none());
             place(side.list.get(), self.list_area(index), is_shown);
+            let has_pane = self.location_of(index).is_some();
+            let tree_area = self.tree_area(index).filter(|_| has_pane);
+            place(side.tree.control.get(), tree_area.unwrap_or_default(), tree_area.is_some());
+            if tree_area.is_some() {
+                self.fit_tree_column(index);
+            }
         }
         self.repaint_chrome();
     }
@@ -439,11 +484,12 @@ impl App {
         theme::apply_to_frame(self.window.get(), theme.is_dark);
         let background = theme.colours.background.0 as isize;
         for side in &self.sides {
-            let list = side.list.get();
-            theme::apply_to_control(list, theme.is_dark);
-            send(list, LVM_SETBKCOLOR, 0, background);
-            send(list, LVM_SETTEXTBKCOLOR, 0, background);
-            send(list, LVM_SETTEXTCOLOR, 0, theme.colours.text.0 as isize);
+            for list in [side.list.get(), side.tree.control.get()] {
+                theme::apply_to_control(list, theme.is_dark);
+                send(list, LVM_SETBKCOLOR, 0, background);
+                send(list, LVM_SETTEXTBKCOLOR, 0, background);
+                send(list, LVM_SETTEXTCOLOR, 0, theme.colours.text.0 as isize);
+            }
         }
         self.repaint_all();
     }
@@ -488,6 +534,9 @@ impl App {
         let tab = self.session.borrow().tab().clone();
         for (index, pane) in tab.panes.iter().enumerate() {
             self.show_side(index, pane);
+            if tab.tree_visible {
+                self.show_tree(index, pane);
+            }
         }
         self.arrange();
     }
@@ -551,8 +600,10 @@ impl App {
                 log::timing("Read a folder", taken);
                 self.folder_was_read(&location, result);
             }
-            Reply::Drives(drives) => {
+            Reply::Drives { drives, places } => {
+                let locations = drives.iter().map(|drive| drive.location.clone()).collect();
                 self.drives.replace(drives);
+                self.places.replace(places);
                 let entries = self
                     .drives
                     .borrow()
@@ -563,7 +614,11 @@ impl App {
                         ..Entry::default()
                     })
                     .collect();
-                self.folder_was_read(&Location::ThisPc, Ok(entries));
+                self.remember();
+                let this_pc = Location::ThisPc;
+                self.listings.borrow_mut().receive(&this_pc, Ok(entries));
+                self.listings.borrow_mut().set_subfolders(&this_pc, locations);
+                self.show_known();
             }
             Reply::Nearest { wanted, found } => {
                 // The user may have gone elsewhere while this was happening.
@@ -608,7 +663,10 @@ impl App {
     fn forget_unused_folders(&self) {
         let mut wanted = HashSet::from([Location::ThisPc]);
         for tab in self.session.borrow().tabs() {
-            wanted.extend(tab.panes.iter().map(|pane| pane.location.clone()));
+            for pane in &tab.panes {
+                wanted.insert(pane.location.clone());
+                wanted.extend(pane.expanded.iter().cloned());
+            }
         }
         self.listings.borrow_mut().retain(&wanted);
     }
@@ -816,6 +874,7 @@ impl App {
             _ => true,
         };
         let is_checked = match command {
+            Command::ShowTree => tab.tree_visible,
             Command::ShowHidden => layout.show_hidden,
             Command::DarkMode => layout.dark,
             Command::SortByName => pane.sort.key == SortKey::Name,
@@ -881,6 +940,10 @@ impl App {
                 send(self.address.get(), EM_SETSEL, 0, -1);
             }
             Command::SelectAll => self.select_all(),
+            Command::ShowTree => self.change(|session| {
+                let tab = session.tab_mut();
+                tab.tree_visible = !tab.tree_visible;
+            }),
             Command::ShowHidden => {
                 let show_hidden = !self.layout.borrow().show_hidden;
                 self.layout.borrow_mut().show_hidden = show_hidden;
@@ -1022,12 +1085,6 @@ impl App {
     }
 }
 
-/// The position in a mouse message, which may be negative.
-fn position_of(lparam: LPARAM) -> POINT {
-    let part = |shift: u32| ((lparam.0 >> shift) & 0xFFFF) as u16 as i16 as i32;
-    POINT { x: part(0), y: part(16) }
-}
-
 unsafe extern "system" fn window_procedure(
     window: HWND,
     message: u32,
@@ -1044,6 +1101,7 @@ unsafe extern "system" fn window_procedure(
         // Everything is painted at once, so erasing first would only flicker.
         WM_ERASEBKGND => return LRESULT(1),
         WM_SETFOCUS => app.focus_list(),
+        WM_SETCURSOR if app.set_cursor() => return LRESULT(1),
         WM_MOUSEMOVE => app.mouse_moved(position_of(lparam)),
         WM_MOUSELEAVE => app.mouse_left(),
         WM_LBUTTONDOWN => app.mouse_pressed(position_of(lparam)),
@@ -1056,11 +1114,16 @@ unsafe extern "system" fn window_procedure(
             if let Some(side) = app.side_of(header.hwndFrom) {
                 return app.list_notified(side, lparam);
             }
+            if let Some(side) = app.tree_side_of(header.hwndFrom) {
+                return app.tree_notified(side, lparam);
+            }
         }
         WM_CONTEXTMENU => {
             let source = HWND(wparam.0 as *mut _);
             if let Some(side) = app.side_of(source) {
                 app.list_menu(side, position_of(lparam));
+            } else if let Some(side) = app.tree_side_of(source) {
+                app.tree_menu(side, position_of(lparam));
             } else {
                 return DefWindowProcW(window, message, wparam, lparam);
             }
