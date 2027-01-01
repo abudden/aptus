@@ -9,11 +9,7 @@ use aptus_core::helper_protocol::Request;
 use aptus_core::listings::Failure;
 use aptus_core::location::Location;
 use aptus_core::menu::{Action, MenuItem};
-<<<<<<< Updated upstream
-use aptus_core::programs::{Program, Search};
-=======
-use aptus_core::programs::Lookup;
->>>>>>> Stashed changes
+use aptus_core::programs::{Lookup, Program, Search};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
