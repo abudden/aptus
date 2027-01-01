@@ -4,6 +4,7 @@
 //! tested on Linux and reused by a future Linux front end.
 
 pub mod archive;
+pub mod bookmarks;
 pub mod command;
 pub mod file_list;
 pub mod format;

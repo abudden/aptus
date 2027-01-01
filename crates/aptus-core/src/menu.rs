@@ -12,6 +12,8 @@ use crate::settings::Settings;
 pub enum Action {
     Command(Command),
     Archive(ArchiveAction),
+    /// Go to a folder.
+    Go(Location),
     /// Open the selection with a program, by the name Windows gives it.
     OpenWith(String),
     /// Run a command from `aptus.toml`, by its identifier.
@@ -75,8 +77,16 @@ const HERE: &[Command] = &[
 ];
 
 /// The menu bar, from left to right.
-pub fn menu_bar(is_available: &dyn Fn(Program) -> bool) -> Vec<(Text, Vec<MenuItem>)> {
+///
+/// `favourites` holds the folders of the Favourites menu with their names.
+pub fn menu_bar(
+    is_available: &dyn Fn(Program) -> bool,
+    favourites: &[(String, Location)],
+) -> Vec<(Text, Vec<MenuItem>)> {
     use Command::*;
+    let go = |(name, place): &(String, Location)| {
+        MenuItem::Named(name.clone(), Action::Go(place.clone()))
+    };
     let here = HERE.iter().copied().filter(|command| command.program().is_none_or(is_available));
     vec![
         (
@@ -105,9 +115,16 @@ pub fn menu_bar(is_available: &dyn Fn(Program) -> bool) -> Vec<(Text, Vec<MenuIt
                 commands(&[ViewDetails, ViewLargeIcons]),
                 vec![sort_by(), group_by()],
                 commands(&[SplitView, OtherSide]),
-                commands(&[ShowTree, ShowHidden, DarkMode]),
+                commands(&[ShowTree, KeepPinsVisible, ShowHidden, DarkMode]),
                 commands(&[Back, Forward, Up, Refresh]),
                 commands(&[NextTab, PreviousTab]),
+            ]),
+        ),
+        (
+            Text::MenuFavourites,
+            groups(vec![
+                commands(&[ToggleFavourite, TogglePin]),
+                favourites.iter().map(go).collect(),
             ]),
         ),
         (
@@ -167,6 +184,7 @@ impl MenuKind {
             ],
             MenuKind::Folder => &[
                 "open", "open-in-new-tab", "open-in-explorer", "-",
+                "favourite", "pin-folder", "-",
                 "7-zip", "select-left", "compare-to-left", "compare-selected", "-",
                 "cmder-here", "cygwin-here", "terminal-here", "powershell-here",
                 "hg-workbench", "-",
@@ -283,16 +301,18 @@ impl Context<'_> {
             let is_left = |(item, _): &(Location, bool)| Some(item) == self.left;
             self.left.is_some() && (count == 1) && (!self.items.iter().any(is_left))
         };
+        // Some apply to one folder: the current one, or that selected.
+        let is_one_folder = (count == 0) || ((count == 1) && has_folder);
         match command {
             Command::EditWithVim | Command::SendToBluetooth => (count > 0) && (!has_folder),
             Command::SelectLeft => count == 1,
             Command::CompareToLeft => is_like_left(),
             Command::CompareSelected => count == 2,
             Command::OpenInNewTab => has_folder,
-            // These apply to one folder: the current one, or that selected.
-            command if HERE.contains(&command) || (command == Command::OpenInExplorer) => {
-                (count == 0) || ((count == 1) && has_folder)
+            Command::OpenInExplorer | Command::ToggleFavourite | Command::TogglePin => {
+                is_one_folder
             }
+            command if HERE.contains(&command) => is_one_folder,
             _ => true,
         }
     }

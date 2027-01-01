@@ -82,6 +82,9 @@ define_commands! {
     TerminalHere => "terminal-here", [];
     PowerShellHere => "powershell-here", [];
     HgWorkbench => "hg-workbench", [];
+    ToggleFavourite => "favourite", ["Ctrl+D"];
+    TogglePin => "pin-folder", [];
+    KeepPinsVisible => "keep-pins-visible", [];
     EditSettings => "edit-settings", [];
     CheckPrograms => "check-programs", [];
     ShowShortcuts => "show-shortcuts", ["F1"];

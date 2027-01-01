@@ -14,6 +14,8 @@ pub struct TreeRow {
     /// How far to indent the row.
     pub depth: usize,
     pub state: NodeState,
+    /// One of the folders pinned at the top, which are only links.
+    pub is_pinned: bool,
 }
 
 /// What the symbol beside a folder should show.
@@ -26,18 +28,26 @@ pub enum NodeState {
     Empty,
 }
 
-/// Builds the rows from top to bottom.
+/// Builds the rows from top to bottom, starting with the `pinned` folders.
 ///
 /// `subfolders` returns the folders inside a place, or `None` if it has not
 /// been read.  Unread places that are open are added to `unread`, so that the
 /// caller can read them.
 pub fn rows(
+    pinned: &[Location],
     tops: &[Location],
     open: &BTreeSet<Location>,
     subfolders: &dyn Fn(&Location) -> Option<Vec<Location>>,
     unread: &mut Vec<Location>,
 ) -> Vec<TreeRow> {
-    let mut rows = Vec::new();
+    let pin = |location: &Location| TreeRow {
+        location: location.clone(),
+        depth: 0,
+        // They cannot be opened, as the same folder is also further down.
+        state: NodeState::Empty,
+        is_pinned: true,
+    };
+    let mut rows: Vec<TreeRow> = pinned.iter().map(pin).collect();
     for top in tops {
         add(&mut rows, top, 0, open, subfolders, unread);
     }
@@ -59,7 +69,7 @@ fn add(
         _ if is_open => NodeState::Open,
         _ => NodeState::Closed,
     };
-    rows.push(TreeRow { location: location.clone(), depth, state });
+    rows.push(TreeRow { location: location.clone(), depth, state, is_pinned: false });
     if !is_open {
         return;
     }
@@ -92,12 +102,13 @@ mod tests {
         let open = BTreeSet::from([Location::ThisPc, at(r"C:\"), at(r"H:\"), at(r"C:\a")]);
         let mut unread = Vec::new();
         let subfolders = |location: &Location| read.get(location).cloned();
-        let rows = rows(&[Location::ThisPc], &open, &subfolders, &mut unread);
+        let rows = rows(&[at(r"C:\a")], &[Location::ThisPc], &open, &subfolders, &mut unread);
         let seen: Vec<_> =
             rows.iter().map(|row| (row.location.clone(), row.depth, row.state)).collect();
         assert_eq!(
             seen,
             [
+                (at(r"C:\a"), 0, NodeState::Empty),
                 (Location::ThisPc, 0, NodeState::Open),
                 (at(r"C:\"), 1, NodeState::Open),
                 (at(r"C:\a"), 2, NodeState::Empty),
@@ -105,6 +116,7 @@ mod tests {
                 (at(r"H:\"), 1, NodeState::Open),
             ]
         );
+        assert!(rows[0].is_pinned && (!rows[3].is_pinned));
         assert_eq!(unread, [at(r"H:\")]);
     }
 }

@@ -5,6 +5,7 @@
 //! text).  So the state is held in separate cells, each borrowed only briefly
 //! and never across a call that could send a message.
 
+use aptus_core::bookmarks::{self, Bookmarks};
 use aptus_core::command::Command;
 use aptus_core::file_list::{Entry, Grouping, SortKey};
 use aptus_core::helper_protocol::Request;
@@ -123,6 +124,7 @@ pub struct App {
 
     pub session: RefCell<Session>,
     pub layout: RefCell<Layout>,
+    pub bookmarks: RefCell<Bookmarks>,
     /// Something the user should know, shown in the status bar.
     pub message: RefCell<Option<String>>,
     /// Where the last right-click menu appeared.
@@ -231,6 +233,7 @@ impl App {
             places: RefCell::default(),
             session: RefCell::new(state.session),
             layout: RefCell::new(state.layout),
+            bookmarks: RefCell::new(state.bookmarks),
             message: RefCell::new(None),
             menu_position: Cell::default(),
             menu_target: RefCell::default(),
@@ -491,7 +494,31 @@ impl App {
     /// Where one side's directory tree goes, if it is shown.
     fn tree_area(&self, side: usize) -> Option<RECT> {
         let splitter = self.splitter_area(side)?;
-        Some(RECT { right: splitter.left, ..self.side_area(side) })
+        let area = self.side_area(side);
+        // Leave a gap below any pinned folders, for a dividing line.
+        let pins_end = self.fixed_pins(side).last().map(|(pin, _)| pin.bottom + self.scale(5));
+        Some(RECT { top: pins_end.unwrap_or(area.top), right: splitter.left, ..area })
+    }
+
+    /// The pinned folders that stay on screen above a tree, and where they go.
+    /// Any that do not fit into half the height scroll with the tree instead.
+    pub fn fixed_pins(&self, side: usize) -> Vec<(RECT, Location)> {
+        const ROW_HEIGHT: i32 = 19;
+        let Some(splitter) = self.splitter_area(side) else {
+            return Vec::new();
+        };
+        if !self.session.borrow().tab().pins_stay_visible {
+            return Vec::new();
+        }
+        let area = self.side_area(side);
+        let height = self.scale(ROW_HEIGHT);
+        let most = ((area.bottom - area.top) / (2 * height)).max(0) as usize;
+        let place = |(row, location): (usize, &Location)| {
+            let top = area.top + self.scale(2) + ((row as i32) * height);
+            let area = RECT { left: area.left, right: splitter.left, top, bottom: top + height };
+            (area, location.clone())
+        };
+        self.bookmarks.borrow().pinned.iter().take(most).enumerate().map(place).collect()
     }
 
     /// The narrow gap between the tree and the list, which can be dragged.
@@ -553,6 +580,12 @@ impl App {
             place(side.tree.control.get(), tree_area.unwrap_or_default(), tree_area.is_some());
             if tree_area.is_some() {
                 self.fit_tree_column(index);
+                // A different height can change how many pins fit above.
+                let pane = self.session.borrow().tab().panes.get(index).cloned();
+                let is_changed = self.fixed_pins(index).len() != side.tree.fixed_pins.get();
+                if let Some(pane) = pane.filter(|_| is_changed) {
+                    self.show_tree(index, &pane);
+                }
             }
         }
         self.repaint_chrome();
@@ -762,7 +795,9 @@ impl App {
         if tab.tree_visible {
             for side in 0..tab.panes.len() {
                 let rows = self.tree_rows(side);
-                let open = rows.into_iter().filter(|row| row.state != NodeState::Closed);
+                let open = rows
+                    .into_iter()
+                    .filter(|row| (row.state != NodeState::Closed) && (!row.is_pinned));
                 folders.extend(open.map(|row| row.location));
             }
         }
@@ -1041,10 +1076,25 @@ impl App {
 
     // ----- Commands -----
 
+    /// The folder whose menu is open, or the one being viewed.
+    fn chosen_folder(&self) -> Location {
+        let chosen = self.menu_folder.borrow().clone();
+        chosen.unwrap_or_else(|| self.session.borrow().tab().pane().location.clone())
+    }
+
     pub fn command_text(&self, command: Command) -> String {
         let is_locked = self.session.borrow().tab().locked;
         if (command == Command::LockTab) && is_locked {
             return self.translations.get(Text::UnlockTab).to_string();
+        }
+        let folder = self.chosen_folder();
+        if (command == Command::ToggleFavourite)
+            && self.bookmarks.borrow().favourites.contains(&folder)
+        {
+            return self.translations.get(Text::RemoveFavourite).to_string();
+        }
+        if (command == Command::TogglePin) && self.bookmarks.borrow().pinned.contains(&folder) {
+            return self.translations.get(Text::UnpinFolder).to_string();
         }
         if let Some(text) = self.undo_text().filter(|_| command == Command::Undo) {
             return self.translations.get(text).to_string();
@@ -1101,6 +1151,7 @@ impl App {
             Command::ViewDetails => pane.view == View::Details,
             Command::ViewLargeIcons => pane.view == View::LargeIcons,
             Command::ShowTree => tab.tree_visible,
+            Command::KeepPinsVisible => tab.pins_stay_visible,
             Command::ShowHidden => layout.show_hidden,
             Command::DarkMode => layout.dark,
             Command::SortByName => pane.sort.key == SortKey::Name,
@@ -1147,10 +1198,7 @@ impl App {
             }),
             Command::NextTab => self.change(|session| session.activate_neighbour(true)),
             Command::PreviousTab => self.change(|session| session.activate_neighbour(false)),
-            Command::OpenInExplorer => {
-                let chosen = self.menu_folder.borrow().clone();
-                self.open_in_explorer(&chosen.unwrap_or(here));
-            }
+            Command::OpenInExplorer => self.open_in_explorer(&self.chosen_folder()),
             Command::Exit => {
                 // SAFETY: the window is ours.
                 let _ = unsafe {
@@ -1200,6 +1248,20 @@ impl App {
             }
             Command::ViewDetails => self.view_as(View::Details),
             Command::ViewLargeIcons => self.view_as(View::LargeIcons),
+            Command::ToggleFavourite => {
+                let folder = self.chosen_folder();
+                bookmarks::toggle(&mut self.bookmarks.borrow_mut().favourites, folder);
+                self.save_soon();
+            }
+            Command::TogglePin => {
+                let folder = self.chosen_folder();
+                bookmarks::toggle(&mut self.bookmarks.borrow_mut().pinned, folder);
+                self.change(|_| {});
+            }
+            Command::KeepPinsVisible => self.change(|session| {
+                let tab = session.tab_mut();
+                tab.pins_stay_visible = !tab.pins_stay_visible;
+            }),
             Command::ShowTree => self.change(|session| {
                 let tab = session.tab_mut();
                 tab.tree_visible = !tab.tree_visible;
@@ -1400,8 +1462,11 @@ impl App {
     }
 
     fn state_text(&self) -> Option<String> {
-        let state =
-            State { layout: self.layout.borrow().clone(), session: self.session.borrow().clone() };
+        let state = State {
+            layout: self.layout.borrow().clone(),
+            bookmarks: self.bookmarks.borrow().clone(),
+            session: self.session.borrow().clone(),
+        };
         state.to_text().map_err(|error| log::write(&format!("Could not save: {error}"))).ok()
     }
 

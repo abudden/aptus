@@ -1,5 +1,6 @@
 //! The contents of `aptus-state.toml`: what is remembered between sessions.
 
+use crate::bookmarks::Bookmarks;
 use crate::location::Location;
 use crate::session::Session;
 use serde::{Deserialize, Serialize};
@@ -46,12 +47,18 @@ impl Default for Layout {
 pub struct State {
     #[serde(default)]
     pub layout: Layout,
+    #[serde(default)]
+    pub bookmarks: Bookmarks,
     pub session: Session,
 }
 
 impl State {
     pub fn new(home: Location) -> State {
-        State { layout: Layout::default(), session: Session::new(home) }
+        State {
+            layout: Layout::default(),
+            bookmarks: Bookmarks::default(),
+            session: Session::new(home),
+        }
     }
 
     pub fn to_text(&self) -> Result<String, toml::ser::Error> {
@@ -75,6 +82,8 @@ mod tests {
         let mut state = State::new(Location::path(r"C:\a"));
         state.layout.window =
             Some(WindowPlacement { left: -5, top: 0, width: 900, height: 600, maximised: true });
+        state.bookmarks.favourites = vec![Location::path(r"C:\a"), Location::ThisPc];
+        state.bookmarks.pinned = vec![Location::path(r"\\server\share")];
         state.session.open(Location::path(r"C:\a\'quoted' é"));
         let pane = state.session.tab_mut().pane_mut();
         pane.sort = SortOrder { key: SortKey::Modified, descending: true };

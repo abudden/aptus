@@ -23,6 +23,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app::{App, APP};
+use crate::chrome::contains;
 use crate::drag::Spot;
 use crate::io::Job;
 use crate::shell::TypeCache;
@@ -43,6 +44,8 @@ pub struct Tree {
     /// Set after going somewhere, until its row has been brought into view.
     /// The row may not exist yet if the folders above it are still being read.
     is_seeking: Cell<bool>,
+    /// How many pinned folders are above the control, rather than in it.
+    pub fixed_pins: Cell<usize>,
     /// The folder last clicked, for double-clicks.
     clicked: RefCell<Option<Location>>,
     /// The folder on which the button is being held, and where.
@@ -79,6 +82,10 @@ impl App {
     pub fn show_tree(&self, index: usize, pane: &Pane) {
         let tree = &self.sides[index].tree;
         let mut unread = Vec::new();
+        let fixed = self.fixed_pins(index).len();
+        tree.fixed_pins.set(fixed);
+        let pinned: Vec<Location> =
+            self.bookmarks.borrow().pinned.iter().skip(fixed).cloned().collect();
         let rows = {
             let listings = self.listings.borrow();
             let show_hidden = self.layout.borrow().show_hidden;
@@ -93,7 +100,7 @@ impl App {
             };
             let mut tops: Vec<Location> = self.places.borrow().clone();
             tops.push(Location::ThisPc);
-            let rows = tree::rows(&tops, &pane.expanded, &subfolders, &mut unread);
+            let rows = tree::rows(&pinned, &tops, &pane.expanded, &subfolders, &mut unread);
             unread.retain(|place| listings.is_unknown(place));
             rows
         };
@@ -150,7 +157,8 @@ impl App {
         let control = tree.control.get();
         let matches: Vec<usize> = {
             let (rows, current) = (tree.rows.borrow(), tree.current.borrow());
-            let is_match = |row: &TreeRow| Some(&row.location) == current.as_ref();
+            let is_match =
+                |row: &TreeRow| (!row.is_pinned) && (Some(&row.location) == current.as_ref());
             (0..rows.len()).filter(|row| is_match(&rows[*row])).collect()
         };
         let Some(last) = matches.last() else {
@@ -297,7 +305,11 @@ impl App {
         let index = self.active_side();
         let control = self.sides[index].tree.control.get();
         let rows = self.tree_rows(index);
-        let row = rows.iter().rposition(|row| row.location == *location)?;
+        let Some(row) = rows.iter().rposition(|row| row.location == *location) else {
+            // It may still be one of the pinned folders above the tree.
+            let pins = self.fixed_pins(index);
+            return pins.into_iter().find(|(_, pin)| pin == location).map(|(area, _)| area);
+        };
         send(control, LVM_ENSUREVISIBLE, row, 0);
         let mut area = RECT { left: LVIR_BOUNDS as i32, ..Default::default() };
         send(control, LVM_GETITEMRECT, row, &mut area as *mut _ as isize);
@@ -307,6 +319,13 @@ impl App {
 
     /// The folder at a point on the screen, if it is in this side's tree.
     pub fn tree_folder_at(&self, index: usize, position: POINT) -> Option<Location> {
+        let mut in_window = position;
+        // SAFETY: the window is ours and the point is live.
+        let _ = unsafe { ScreenToClient(self.window.get(), &mut in_window) };
+        let pins = self.fixed_pins(index);
+        if let Some((_, pin)) = pins.into_iter().find(|(area, _)| contains(area, in_window)) {
+            return Some(pin);
+        }
         let control = self.sides[index].tree.control.get();
         let inside = self.inside(control, position)?;
         self.tree_row_at(index, inside).map(|(row, _)| row.location)
@@ -382,10 +401,15 @@ impl App {
         let Some(row) = row else {
             return;
         };
+        self.folder_menu(index, row.location, position);
+    }
+
+    /// Shows the menu for a folder that is not in the list.
+    pub fn folder_menu(&self, index: usize, location: Location, position: POINT) {
         self.activate_side(index);
         // The commands apply to this folder rather than the selected files.
-        self.menu_folder.replace(Some(row.location.clone()));
-        self.menu_target.replace(Some(row.location));
+        self.menu_folder.replace(Some(location.clone()));
+        self.menu_target.replace(Some(location));
         self.show_context_menu(position);
         self.menu_target.replace(None);
         self.menu_folder.replace(None);
@@ -474,6 +498,9 @@ impl App {
         let colours = &theme.colours;
         let (x, size) = (left + self.scale(6), self.scale(3));
         let faint = colours.faint_text;
+        if row.is_pinned {
+            self.draw_pin(dc, x, middle - self.scale(1));
+        }
         match row.state {
             NodeState::Closed => {
                 let symbol = [
@@ -497,6 +524,25 @@ impl App {
         let name = self.short_name(&row.location);
         draw_text(dc, &name, fonts.regular, colours.text, place, format);
         CDRF_SKIPDEFAULT
+    }
+
+    /// Draws a pinned folder that stays above the tree.
+    pub unsafe fn draw_fixed_pin(&self, dc: HDC, area: RECT, location: &Location, fill: HBRUSH) {
+        FillRect(dc, &area, fill);
+        let row = TreeRow {
+            location: location.clone(),
+            depth: 0,
+            state: NodeState::Empty,
+            is_pinned: true,
+        };
+        let middle = (area.top + area.bottom) / 2;
+        let left = area.left + self.symbol_start(&row);
+        self.draw_pin(dc, left + self.scale(6), middle - self.scale(1));
+        self.draw_icon(dc, self.tree_icon(&row), left + self.scale(SYMBOL_WIDTH), middle);
+        let place = RECT { left: area.left + self.name_start(&row), ..area };
+        let format = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
+        let (font, colour) = (self.fonts().regular, self.theme().colours.text);
+        draw_text(dc, &self.short_name(location), font, colour, place, format);
     }
 
     /// Drives and common folders have their own icons.

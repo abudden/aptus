@@ -128,6 +128,7 @@ impl App {
                 match result {
                     Ok(()) => {
                         // Tabs inside a renamed folder follow it.
+                        self.bookmarks.borrow_mut().relocate(&from, &to);
                         self.change(|session| session.relocate(&from, &to));
                         if let (Some(folder), Some(name)) = (to.parent(), to.name()) {
                             let names = vec![name.to_string()];
