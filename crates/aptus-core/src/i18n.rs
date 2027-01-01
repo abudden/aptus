@@ -33,6 +33,7 @@ macro_rules! define_text {
 define_text! {
     WindowTitle => "window.title",
     WindowTitleFolder => "window.title-folder",
+    FilterHint => "filter.hint",
     ColumnName => "column.name",
     ColumnModified => "column.modified",
     ColumnType => "column.type",
@@ -57,6 +58,7 @@ define_text! {
     GroupExtension => "group.extension",
     StatusItem => "status.item",
     StatusItems => "status.items",
+    StatusFiltered => "status.filtered",
     StatusSelected => "status.selected",
     StatusReading => "status.reading",
     StatusCannotSave => "status.cannot-save",

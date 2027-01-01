@@ -39,6 +39,10 @@ pub struct Pane {
     pub grouping: Grouping,
     #[serde(default)]
     pub view: View,
+    /// Only names containing this are shown.  It is forgotten on going to
+    /// another folder, so that files never seem to be missing there.
+    #[serde(skip)]
+    pub filter: String,
     /// What was selected, for returning to the tab.  Not kept between sessions.
     #[serde(skip)]
     pub memory: Memory,
@@ -64,6 +68,7 @@ impl Pane {
             sort: SortOrder::default(),
             grouping: Grouping::default(),
             view: View::default(),
+            filter: String::new(),
             memory: Memory::default(),
         };
         pane.reveal();
@@ -90,6 +95,7 @@ impl Pane {
     /// selected instead, to show where the user came from.
     fn remember_arrival(&mut self, previous: &Location) {
         self.memory = Memory::default();
+        self.filter.clear();
         let came_from = std::iter::once(previous.clone())
             .chain(previous.ancestors())
             .find(|place| place.parent().as_ref() == Some(&self.location));
@@ -415,8 +421,10 @@ mod tests {
         assert_eq!(paths(&session), [r"C:\a"]);
         session.step(Step::Forward);
         assert_eq!(paths(&session), [r"C:\a\b"]);
+        session.tab_mut().pane_mut().filter = "x".to_string();
         session.up();
         assert_eq!(paths(&session), [r"C:\a"]);
+        assert_eq!(session.tab().pane().filter, "");
         // Going somewhere new forgets what was ahead.
         session.step(Step::Back);
         session.open(at(r"C:\c"));

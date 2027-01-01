@@ -311,6 +311,10 @@ impl App {
     /// appear.
     pub fn await_items(&self, awaited: Awaited) {
         if !awaited.names.is_empty() {
+            if awaited.rename {
+                // A new file must be visible for its name to be typed.
+                self.clear_filter();
+            }
             self.operations.awaited.replace(Some(awaited));
             self.select_awaited();
         }

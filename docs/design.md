@@ -200,6 +200,10 @@ A new tab shows the same folder as the current one, on the grounds that the next
 - Commands run with `cmd.exe /k`, which leaves its window open.  The alternative, `/c`, would close the window before any results could be read.  Programs that have their own windows are recognised first and started directly, so they leave no empty console behind.
 - Tab lists several matches in the status bar.  A pop-up list was the alternative, but needs more keys and covers the files.
 
+### The filter box
+
+The filter belongs to one side of a tab and only applies to the folder being viewed, so files never seem to be missing somewhere else later.  While it is in use its box is outlined, and the status bar mentions it.
+
 ### Favourites and pinned folders
 
 - Both lists are the same in every tab, and are saved in `aptus-state.toml`, because they are changed from menus.  `aptus.toml` is only ever changed by the user.

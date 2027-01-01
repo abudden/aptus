@@ -2,6 +2,8 @@
 window.title = Aptus Explorer
 window.title-folder = {folder} – Aptus Explorer
 
+filter.hint = Filter
+
 column.name = Name
 column.modified = Date modified
 column.type = Type
@@ -31,6 +33,7 @@ command.forward = Forward
 command.up = Up
 command.refresh = Refresh
 command.edit-address = Edit address
+command.filter = Filter this folder
 command.undo = Undo
 command.cut = Cut
 command.copy = Copy
@@ -76,6 +79,7 @@ group.extension = {extension} files ({count})
 
 status.item = {count} item
 status.items = {count} items
+status.filtered = Filtered by “{text}”
 status.selected = {count} selected
 status.reading = Reading…
 status.cannot-save = Settings cannot be saved: {reason}

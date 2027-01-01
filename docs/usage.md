@@ -49,6 +49,10 @@ Press Alt+D or Ctrl+E to type in it, and Escape to leave it.
 - Anything else is run as a **command** in the current folder.  Put `>` first to run a command that has the same name as a file or folder.  Programs with their own windows start directly.  Others run in a `cmd.exe` window, which stays open to show the results.
 - `cmd.exe` cannot work in folders starting with `\\server`, so there Aptus explains this instead of running the command.  Another shell can be chosen in the [settings](files.md#aptustoml).
 
+## Filtering
+
+Type in the box on the right of the toolbar, or press Ctrl+F first, to show only the names in the current folder that contain that text.  Capital letters make no difference.  Enter or Down moves to the files and keeps the filter.  Escape, or the cross in the box, clears it.  Going to another folder clears it too.
+
 ## Two folders side by side
 
 F8 splits the tab, so that each side has its own tree and list.  The path above each side shows where it is.  The highlighted side is the active one: the toolbar, address box, menus and shortcuts all act on it.  Click a side to make it active, or press F6 to change sides.  F8 again keeps only the active side.
@@ -106,6 +110,7 @@ Folders on local disks update almost at once.  Network drives, and drives that c
 | F9 | Show or hide the directory tree |
 | Ctrl+D | Add the current folder to Favourites, or remove it |
 | Alt+D or Ctrl+E | Edit address |
+| Ctrl+F | Filter this folder |
 | Tab, in the address box | Complete the name being typed |
 | Enter | Open |
 | Ctrl+Enter | Open in new tab |

@@ -106,7 +106,7 @@ pub fn menu_bar(
                 commands(&[Cut, Copy, Paste]),
                 commands(&[Delete, DeletePermanently, Rename]),
                 commands(&[CopyAsPath, SelectAll]),
-                commands(&[EditAddress]),
+                commands(&[EditAddress, Filter]),
             ]),
         ),
         (

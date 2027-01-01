@@ -594,6 +594,38 @@ const CHECKS: &[Check] = &[
         },
     },
     Check {
+        name: "filters a folder, and forgets that on leaving",
+        act: |app, folder| {
+            app.navigate(at(folder, "files"));
+            let text = crate::win::wide("LE10");
+            crate::win::send(app.filter.get(), WM_SETTEXT, 0, text.as_ptr() as isize);
+        },
+        expect: |app, folder| {
+            let is_filtered = names(app) == ["file10.txt"];
+            if is_filtered {
+                app.navigate(at(folder, "live"));
+                app.navigate(at(folder, "files"));
+            }
+            is_filtered && (names(app).len() > 1)
+        },
+    },
+    Check {
+        name: "clears the filter to show a new file",
+        act: |app, folder| {
+            app.navigate(at(folder, "live"));
+            let text = crate::win::wide("zzz");
+            crate::win::send(app.filter.get(), WM_SETTEXT, 0, text.as_ptr() as isize);
+            app.run(Command::NewTextFile);
+        },
+        expect: |app, _| {
+            let is_renaming = !app.edit.get().is_invalid();
+            if is_renaming {
+                app.finish_editing(false);
+            }
+            is_renaming && app.session.borrow().tab().pane().filter.is_empty()
+        },
+    },
+    Check {
         name: "adds a favourite and goes to it",
         act: |app, folder| {
             app.navigate(at(folder, "live"));

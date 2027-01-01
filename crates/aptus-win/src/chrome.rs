@@ -28,6 +28,7 @@ const TABS_HEIGHT: i32 = 28;
 const STATUS_HEIGHT: i32 = 22;
 const TAB_WIDEST: i32 = 230;
 const TAB_NARROWEST: i32 = 72;
+const FILTER_WIDTH: i32 = 170;
 const NEW_TAB_WIDTH: i32 = 28;
 
 /// Something in the drawn parts that reacts to the mouse.
@@ -45,6 +46,7 @@ pub enum Hot {
     Heading(usize),
     /// A pinned folder above the tree of a side.
     Pin(usize, usize),
+    ClearFilter,
 }
 
 /// Where the reactive parts are, and what the mouse is doing to them.
@@ -173,10 +175,20 @@ impl App {
         let inset = self.scale(4);
         RECT {
             left: buttons_end + self.scale(4),
-            right: bar.right - self.scale(6),
+            right: self.filter_area().left - self.scale(4),
             top: bar.top + inset,
             bottom: bar.bottom - inset,
         }
+    }
+
+    /// The box drawn around the filter.
+    pub fn filter_area(&self) -> RECT {
+        let bar = self.areas().toolbar;
+        // In a narrow window, the address matters more.
+        let width = self.scale(FILTER_WIDTH).min((bar.right - bar.left) / 5);
+        let right = bar.right - self.scale(6);
+        let inset = self.scale(4);
+        RECT { left: right - width, right, top: bar.top + inset, bottom: bar.bottom - inset }
     }
 
     /// Shares the width between the tabs, and scrolls them if there are too
@@ -333,9 +345,19 @@ impl App {
             }
             self.add_hot(area, hot);
         }
-        let address = self.address_area();
-        FillRect(dc, &address, theme.background);
-        FrameRect(dc, &address, theme.line);
+        let filter = self.filter_area();
+        for area in [self.address_area(), filter] {
+            FillRect(dc, &area, theme.background);
+            FrameRect(dc, &area, theme.line);
+        }
+        let is_filtered = !self.session.borrow().tab().pane().filter.is_empty();
+        if is_filtered {
+            // Make it hard to forget that some files are not shown.
+            FrameRect(dc, &filter, theme.accent);
+            let clear = RECT { left: filter.right - self.scale(20), ..filter };
+            self.draw_cross(dc, clear, self.chrome.hovered.get() == Some(Hot::ClearFilter));
+            self.add_hot(clear, Hot::ClearFilter);
+        }
     }
 
     /// Draws an icon from the shared Windows list, centred on `middle`.
@@ -400,14 +422,7 @@ impl App {
             draw_text(dc, &title, font, colours.text, place, LINE | DT_END_ELLIPSIS);
             if has_close {
                 let close = RECT { left: shape.right - close_width, ..shape };
-                let is_hovered = hovered == Some(Hot::CloseTab(index));
-                let colour = if is_hovered { colours.pin } else { colours.faint_text };
-                let (x, size) = ((close.left + close.right) / 2, self.scale(3));
-                let width = self.scale(1);
-                let falling = [(x - size, middle - size), (x + size + 1, middle + size + 1)];
-                let rising = [(x - size, middle + size), (x + size + 1, middle - size - 1)];
-                self.draw_lines(dc, &falling, colour, width);
-                self.draw_lines(dc, &rising, colour, width);
+                self.draw_cross(dc, close, hovered == Some(Hot::CloseTab(index)));
                 self.add_hot(close, Hot::CloseTab(index));
             }
         }
@@ -423,6 +438,18 @@ impl App {
         self.draw_lines(dc, &[(x - size, y), (x + size + 1, y)], colour, self.scale(1));
         self.draw_lines(dc, &[(x, y - size), (x, y + size + 1)], colour, self.scale(1));
         self.add_hot(new_tab, hot);
+    }
+
+    /// Draws a small cross, for closing a tab or clearing the filter.
+    unsafe fn draw_cross(&self, dc: HDC, area: RECT, is_hovered: bool) {
+        let colours = &self.theme().colours;
+        let colour = if is_hovered { colours.pin } else { colours.faint_text };
+        let (x, y) = ((area.left + area.right) / 2, (area.top + area.bottom) / 2);
+        let (size, width) = (self.scale(3), self.scale(1));
+        let falling = [(x - size, y - size), (x + size + 1, y + size + 1)];
+        let rising = [(x - size, y + size), (x + size + 1, y - size - 1)];
+        self.draw_lines(dc, &falling, colour, width);
+        self.draw_lines(dc, &rising, colour, width);
     }
 
     /// Draws a small drawing pin centred on a point.
@@ -559,6 +586,11 @@ impl App {
             let text = if summary.items == 1 { Text::StatusItem } else { Text::StatusItems };
             write(&count(text, summary.items), theme.colours.text);
         }
+        let filter = self.session.borrow().tab().pane().filter.clone();
+        if !filter.is_empty() {
+            let text = self.translations.format(Text::StatusFiltered, &[("text", &filter)]);
+            write(&text, theme.colours.text);
+        }
         if summary.selected > 0 {
             write(&count(Text::StatusSelected, summary.selected), theme.colours.text);
             // Folders have no size of their own to show.
@@ -667,6 +699,7 @@ impl App {
         match pressed {
             Some(Hot::Command(command)) => self.run(command),
             Some(Hot::CloseTab(index)) => self.close_tab(index),
+            Some(Hot::ClearFilter) => self.clear_filter(),
             Some(Hot::Pin(side, index)) => {
                 if let Some(location) = self.pin_at(side, index) {
                     self.activate_side(side);

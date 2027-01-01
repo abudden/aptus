@@ -86,7 +86,7 @@ impl App {
             // Headings are rows, so they need the details view.
             grouping: if pane.view == View::Details { pane.grouping } else { Grouping::None },
             show_hidden: self.layout.borrow().show_hidden,
-            filter: String::new(),
+            filter: pane.filter.clone(),
         };
         let source = self.entries_of(&pane.location);
         let is_same = {
