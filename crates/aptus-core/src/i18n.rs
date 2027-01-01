@@ -88,6 +88,7 @@ define_text! {
     MenuSevenZip => "menu.seven-zip",
     OpenWithProgram => "open.with-program",
     CompareToNamed => "compare.to-named",
+    ToolbarTip => "toolbar.tip",
     ArchiveOpen => "archive.open",
     ArchiveExtract => "archive.extract",
     ArchiveExtractHere => "archive.extract-here",

@@ -9,6 +9,7 @@ use aptus_core::helper_protocol::Request;
 use aptus_core::listings::Failure;
 use aptus_core::location::Location;
 use aptus_core::menu::{Action, MenuItem};
+use aptus_core::programs::{Program, Search};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -144,8 +145,29 @@ const CHECKS: &[Check] = &[
         expect: |app, _| app.types.times_forgotten.get() > 0,
     },
     Check {
+        name: "has pictures for commands and programs",
+        act: |app, _| {
+            app.external.found.borrow_mut().insert(
+                0,
+                Search {
+                    program: Program::Cmder,
+                    path: Some(r"C:\windows\regedit.exe".to_string()),
+                    tried: Vec::new(),
+                },
+            )
+        },
+        expect: |app, _| {
+            let is_new = app.command_picture(Command::NewFolder).is_some_and(|new| new.has_plus);
+            is_new
+                && app.command_picture(Command::CmderHere).is_some_and(|picture| !picture.has_plus)
+                && app.command_picture(Command::Refresh).is_none()
+        },
+    },
+    Check {
         name: "changes the width of the text",
         act: |app, _| {
+            // The program from the previous check does not really exist.
+            app.external.found.borrow_mut().remove(0);
             let before = app.text_width("The width of some text");
             TEXT_WIDTH.set(before);
             app.run(Command::CondensedText);

@@ -202,6 +202,26 @@ fn above(file: &str, name: &str) -> Vec<String> {
     folders.skip(1).take(3).map(|folder| format!(r"{folder}\{name}")).collect()
 }
 
+/// The program that a link from the Windows Store leads to, given the contents
+/// of the link.
+///
+/// The contents are a number for the kind of link, sizes, a version, and then
+/// texts that each end with a zero: the package, the program's name in Windows,
+/// and its path.
+pub fn alias_target(data: &[u8]) -> Option<String> {
+    const KIND: u32 = 0x8000_001B;
+    const TEXTS_START: usize = 12;
+    let kind = u32::from_le_bytes(data.get(..4)?.try_into().ok()?);
+    if kind != KIND {
+        return None;
+    }
+    let texts = data.get(TEXTS_START..)?;
+    let units: Vec<u16> =
+        texts.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+    let path = units.split(|unit| *unit == 0).nth(2)?;
+    Some(String::from_utf16_lossy(path)).filter(|path| path.contains('\\'))
+}
+
 /// Looks for a program.  A path chosen by the user is the only one tried.
 pub fn find(program: Program, chosen: Option<&str>, lookup: &dyn Lookup) -> Search {
     let mut tried = Vec::new();
@@ -327,6 +347,23 @@ mod tests {
         let found = find(Program::SevenZip, None, &computer);
         assert_eq!(found.path.as_deref(), Some(r"C:\Program Files\7-Zip\7zG.exe"));
         assert_eq!(found.tried[0], r"SOFTWARE\7-Zip\Path64 → D:\Tools\7-Zip\7zG.exe");
+    }
+
+    #[test]
+    fn links_from_the_store_are_followed() {
+        let link = |kind: u32, texts: &str| {
+            let mut data = kind.to_le_bytes().to_vec();
+            data.extend([0; 8]);
+            data.extend(texts.encode_utf16().flat_map(u16::to_le_bytes));
+            data
+        };
+        let texts = "Terminal_8we\0Terminal_8we!App\0C:\\Program Files\\wt.exe\00\0";
+        let found = alias_target(&link(0x8000_001B, texts));
+        assert_eq!(found.as_deref(), Some(r"C:\Program Files\wt.exe"));
+        // Another kind of link, and damaged ones.
+        assert_eq!(alias_target(&link(0xA000_0003, texts)), None);
+        assert_eq!(alias_target(&link(0x8000_001B, "a\0b")), None);
+        assert_eq!(alias_target(&[1, 2]), None);
     }
 
     #[test]

@@ -170,6 +170,20 @@ These were proposed in the requirements review and stand unless the owner object
 - 7-Zip gets very long selections through a temporary list file, because Windows limits the length of a command line.
 - Properties, "Open with" and "Show more options" can load other vendors' extensions, so they run in the helper.
 
+### Pictures in menus and on the toolbar
+
+**Chosen:** every picture comes from Windows or from the user's own programs, when Aptus runs.  A program's item has the icon of its file, and "New Folder" and "New Text File" have the icons of a folder and of a text file, with a plus sign drawn on top.  So the latter shows Vim's own icon if Vim opens text files.  Nothing has to be copied from other programs, and the pictures match what is installed.
+
+**What follows:**
+
+- Icons are read in the background, after the programs are found and when the types of file in a folder are looked up.  A menu never waits for one.
+- Programs from the Windows Store need care.  Windows Terminal is started through a link that has no icon, so the icon is read from the file behind it.  Others have a name instead of a path, which Windows can also give an icon for.
+- The buttons on the toolbar have no labels, which leaves more room for the address.  Their names and shortcuts appear when the pointer rests on them.
+
+### The icon of Aptus
+
+**Chosen:** a folder with a directory tree that forms a letter A.  It is teal because Explorer's is yellow.  `icon/aptus.svg` is the original, and `icon/aptus.ico` holds it at the sizes that Windows uses.
+
 ### Questions and sounds
 
 **Chosen:** questions use a task dialogue with an icon that Aptus supplies, and `MessageBeep` only if sounds are wanted.  A message box with a warning icon always makes a sound.  Without the icon it would be silent, but would no longer look like a warning.
@@ -190,7 +204,7 @@ These were proposed in the requirements review and stand unless the owner object
 
 1. The ordinary Windows title bar.
 2. A menu bar: File, Edit, View, Favourites, Tools and Help.
-3. A toolbar with Back, Forward and Up, labelled New Folder and New Text File buttons, the address bar and the filter box.
+3. A toolbar with Back, Forward, Up, New Folder and New Text File buttons, the address bar and the filter box.
 4. The tabs, each showing its drive letter on its icon, and a pin if locked.  They use as many rows as they need.
 5. The directory tree, with pinned folders in a separate area at the top, and the file list.  In a split tab, each side has its own tree, list and path heading, and the active side is highlighted.
 6. The status bar.

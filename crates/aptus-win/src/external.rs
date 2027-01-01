@@ -23,14 +23,16 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::System::Threading::CREATE_NEW_CONSOLE;
 use windows::Win32::UI::Shell::{
-    AssocQueryStringW, IAssocHandler, SHAssocEnumHandlers, ShellExecuteW, ASSOCF_NONE, ASSOCSTR,
-    ASSOCSTR_EXECUTABLE, ASSOCSTR_FRIENDLYAPPNAME, ASSOC_FILTER_RECOMMENDED,
+    AssocQueryStringW, IAssocHandler, SHAssocEnumHandlers, ShellExecuteW,
+    Shell_GetCachedImageIndexW, ASSOCF_NONE, ASSOCSTR, ASSOCSTR_EXECUTABLE,
+    ASSOCSTR_FRIENDLYAPPNAME, ASSOC_FILTER_RECOMMENDED,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::app::{App, WM_FINISHED};
 use crate::io::Job;
 use crate::operations::Finished;
+use crate::shell;
 use crate::win::{pointer, wide, Mailbox};
 
 /// What is known about the programs on this computer.
@@ -58,6 +60,9 @@ pub struct External {
 pub struct Handlers {
     pub usual: Option<String>,
     pub all: Vec<Handler>,
+    /// The icons of `all`, by identifier, and that of the usual one.
+    icons: HashMap<String, i32>,
+    usual_icon: Option<i32>,
 }
 
 /// A program to start.
@@ -236,10 +241,24 @@ pub fn handlers_for(extension: &str) -> Handlers {
             && query(ASSOCSTR_EXECUTABLE)
                 .is_none_or(|path| !path.to_lowercase().ends_with(r"\openwith.exe"));
         let usual = query(ASSOCSTR_FRIENDLYAPPNAME).filter(|_| is_real);
-        Handlers {
-            usual,
-            all: each_handler(extension).iter().filter_map(|handler| describe(handler)).collect(),
+        let (mut all, mut icons) = (Vec::new(), HashMap::new());
+        for handler in each_handler(extension) {
+            let Some(described) = describe(&handler) else {
+                continue;
+            };
+            if let Some(icon) = icon_of_handler(&handler, &described.id) {
+                icons.insert(described.id.clone(), icon);
+            }
+            all.push(described);
         }
+        // Programs from the Windows Store have names but no useful path, so
+        // look for the same name first.
+        let same = all.iter().find(|handler| Some(&handler.name) == usual.as_ref());
+        let usual_icon = same.and_then(|handler| icons.get(&handler.id).copied()).or_else(|| {
+            let path = query(ASSOCSTR_EXECUTABLE).filter(|_| usual.is_some())?;
+            shell::own_icon(&path)
+        });
+        Handlers { usual, all, icons, usual_icon }
     }
 }
 
@@ -247,6 +266,28 @@ unsafe fn describe(handler: &IAssocHandler) -> Option<Handler> {
     let id = handler.GetName().ok().and_then(|text| take_text(text))?;
     let name = handler.GetUIName().ok().and_then(|text| take_text(text))?;
     Some(Handler { name, id })
+}
+
+/// The icon that a program asks for, or otherwise that of its file.
+unsafe fn icon_of_handler(handler: &IAssocHandler, id: &str) -> Option<i32> {
+    let (mut place, mut index) = (PWSTR::null(), 0);
+    let result = handler.GetIconLocation(&mut place, &mut index);
+    let place = if place.is_null() { None } else { take_text(place) };
+    // Programs from the Windows Store give a reference to a picture, which
+    // Windows' list of icons cannot use.
+    let place = place.filter(|place| result.is_ok() && (!place.starts_with('@')));
+    if let Some(place) = place {
+        let place = wide(&place);
+        let icon = Shell_GetCachedImageIndexW(pointer(&place), index, 0);
+        if icon >= 0 {
+            return Some(icon);
+        }
+    }
+    if id.contains('\\') {
+        shell::own_icon(id)
+    } else {
+        shell::store_icon(id)
+    }
 }
 
 /// Windows' own list of the programs recommended for a type of file.
@@ -334,6 +375,7 @@ impl App {
         self.external.problems.replace(news.problems);
         self.external.found.replace(news.found);
         self.start_overlays();
+        self.learn_program_icons();
         if self.external.wants_report.take() {
             let title = self.translations.command(Command::CheckPrograms);
             crate::report::show(self, title, &self.programs_report());
@@ -435,6 +477,7 @@ impl App {
     pub fn associations_changed(&self) {
         self.types.forget();
         self.icons.borrow_mut().clear();
+        self.learn_program_icons();
         self.external.handlers.borrow_mut().clear();
         let locations: Vec<Location> = (0..2).filter_map(|side| self.location_of(side)).collect();
         for entries in locations.iter().filter_map(|location| self.entries_of(location)) {
@@ -456,6 +499,20 @@ impl App {
         }
         let known = self.external.handlers.borrow();
         first.and_then(|extension| known.get(&extension).cloned().flatten()).unwrap_or_default()
+    }
+
+    /// The icon of the program that opens the selection.
+    pub fn icon_for_opening(&self) -> Option<i32> {
+        let items = self.selected_places();
+        match items.as_slice() {
+            [(_, true)] => Some(self.types.folder().icon),
+            _ => self.handlers_of(&items).usual_icon,
+        }
+    }
+
+    /// The icon of a program in the "Open with" menu.
+    pub fn handler_icon(&self, id: &str) -> Option<i32> {
+        self.handlers_of(&self.selected_places()).icons.get(id).copied()
     }
 
     /// Shows the right-click menu for some items, or for the empty space.

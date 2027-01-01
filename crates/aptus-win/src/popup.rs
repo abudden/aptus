@@ -14,6 +14,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LEFT, VK_RIGHT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app::{App, APP};
+use crate::pictures::Picture;
 use crate::win::draw_text;
 
 /// A menu item with everything needed to draw it.
@@ -26,6 +27,7 @@ struct Drawn {
     is_enabled: bool,
     is_separator: bool,
     has_submenu: bool,
+    picture: Option<Picture>,
 }
 
 /// The menu that is currently open.
@@ -46,8 +48,8 @@ pub struct Menus {
 
 const ITEM_HEIGHT: i32 = 23;
 const SEPARATOR_HEIGHT: i32 = 7;
-/// Room for a tick on the left.
-const LEFT_MARGIN: i32 = 28;
+/// Room for a tick or a picture on the left.
+const LEFT_MARGIN: i32 = 30;
 const RIGHT_MARGIN: i32 = 24;
 const SHORTCUT_GAP: i32 = 28;
 
@@ -82,7 +84,7 @@ impl App {
     unsafe fn build_menu(&self, items: &[MenuItem]) -> Option<HMENU> {
         let menu = CreatePopupMenu().ok()?;
         for item in items {
-            let (drawn, submenu) = match item {
+            let (mut drawn, submenu) = match item {
                 MenuItem::Separator => (
                     Drawn {
                         text: String::new(),
@@ -92,6 +94,7 @@ impl App {
                         is_enabled: false,
                         is_separator: true,
                         has_submenu: false,
+                        picture: None,
                     },
                     None,
                 ),
@@ -106,6 +109,7 @@ impl App {
                             is_enabled: state.is_enabled,
                             is_separator: false,
                             has_submenu: false,
+                            picture: None,
                         },
                         None,
                     )
@@ -127,6 +131,7 @@ impl App {
                             is_enabled: state.as_ref().is_none_or(|state| state.is_enabled),
                             is_separator: false,
                             has_submenu: false,
+                            picture: None,
                         },
                         None,
                     )
@@ -140,10 +145,12 @@ impl App {
                         is_enabled: true,
                         is_separator: false,
                         has_submenu: true,
+                        picture: None,
                     },
                     Some(self.build_menu(items)?),
                 ),
             };
+            drawn.picture = self.item_picture(item);
             let mut flags = MF_OWNERDRAW;
             if drawn.is_separator {
                 flags |= MF_SEPARATOR;
@@ -303,6 +310,10 @@ impl App {
         let shortcut_format = format | DT_RIGHT;
         let faint = colours.faint_text;
         draw_text(item.hDC, drawn.shortcut, fonts.regular, faint, text_area, shortcut_format);
+        if let Some(picture) = drawn.picture.filter(|_| !drawn.is_checked) {
+            let left = area.left + self.scale(7);
+            self.draw_picture(item.hDC, picture, left, middle, drawn.is_enabled);
+        }
         if drawn.is_checked {
             let (x, size) = (area.left + self.scale(10), self.scale(4));
             let tick = [(x, middle), (x + size, middle + size), (x + (size * 3), middle - size)];

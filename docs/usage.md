@@ -70,7 +70,7 @@ F8 splits the tab, so that each side has its own tree and list.  The path above 
 - **Delete** sends to the Recycle Bin without asking.  Network and USB drives have no Recycle Bin, so there Aptus warns that the deletion is permanent and asks first.  It also asks before deleting a folder with the Delete key in the tree, or from its menu there.
 - **Shift+Delete** always deletes permanently, after asking once.
 - **Undo** reverses the last copy, move, rename, new item or deletion to the Recycle Bin, and can be repeated for up to 50 of them.  A copied or new file goes to the Recycle Bin.  Permanent deletions cannot be undone, and closing Aptus forgets what could be.
-- New Folder and New Text File create the item at once and let you type its name.  Press Escape to keep the suggested name.
+- New Folder and New Text File, which are the icons with a plus sign on the toolbar, create the item at once and let you type its name.  Press Escape to keep the suggested name.
 - Renaming never replaces another file.  Tabs showing a renamed folder follow it.
 - Long copies show Windows' own progress window, and carry on if Aptus is closed.
 
@@ -89,7 +89,7 @@ If the phone is disconnected or locked, its tabs wait for it to return.
 
 ## Right-click menus
 
-There are separate menus for files, for folders (in the list or tree), and for the empty space in a folder.  When a folder is full, right-click to the right of a name to reach the last of these, unless that file is selected.  Escape selects nothing.  Items that do not apply, or whose program is not installed, are left out.
+There are separate menus for files, for folders (in the list or tree), and for the empty space in a folder.  When a folder is full, right-click to the right of a name to reach the last of these, unless that file is selected.  Escape selects nothing.  Items that do not apply, or whose program is not installed, are left out.  Items that start a program have its icon, including those you add.
 
 - **Open with \<program\>** uses the program that normally opens that type of file.  The **Open with** submenu lists others.
 - **7-Zip** offers extracting if every selected file is an archive, and adding to a new archive in any case.
