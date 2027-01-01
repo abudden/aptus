@@ -521,6 +521,44 @@ const CHECKS: &[Check] = &[
         },
     },
     Check {
+        name: "splits the tab, and uses the other side",
+        act: |app, folder| {
+            app.navigate(at(folder, "files"));
+            app.run(Command::SplitView);
+            app.run(Command::OtherSide);
+            app.navigate(at(folder, "live"));
+        },
+        expect: |app, folder| {
+            (app.active_side() == 1)
+                && (app.location_of(0) == Some(at(folder, "files")))
+                && is_at(app, folder, "live")
+                && app.shown_names(0).contains(&"file2.txt".to_string())
+                && (!names(app).is_empty())
+                && (app.list_area(0).right <= app.side_area(1).left)
+        },
+    },
+    Check {
+        name: "keeps the active side when joined",
+        act: |app, _| app.run(Command::SplitView),
+        expect: |app, folder| is_at(app, folder, "live") && app.location_of(1).is_none(),
+    },
+    Check {
+        name: "shows large icons, and returns to details",
+        act: |app, _| {
+            app.run(Command::GroupByType);
+            app.run(Command::ViewLargeIcons);
+        },
+        expect: |app, _| {
+            // There are no headings among icons.
+            let has_only_files = app.row_count(app.active_side()) == names(app).len();
+            let is_large = app.command_state(Command::ViewLargeIcons).is_checked;
+            app.run(Command::ViewDetails);
+            let has_headings = app.row_count(app.active_side()) > names(app).len();
+            app.run(Command::GroupByNone);
+            has_only_files && is_large && has_headings
+        },
+    },
+    Check {
         name: "saves the tabs",
         act: |app, folder| app.navigate(at(folder, r"files\sub")),
         expect: |app, _| {

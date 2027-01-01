@@ -2,12 +2,12 @@
 
 use aptus_core::command::Command;
 use aptus_core::file_list::{
-    Arrangement, Direction, Entry, FileList, GroupKind, Row, SortKey, SortOrder,
+    Arrangement, Direction, Entry, FileList, GroupKind, Grouping, Row, SortKey, SortOrder,
 };
 use aptus_core::format;
 use aptus_core::i18n::Text;
 use aptus_core::location::Location;
-use aptus_core::session::{Memory, Pane};
+use aptus_core::session::{Memory, Pane, View};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::core::PWSTR;
@@ -18,7 +18,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_UP};
 use windows::Win32::UI::Shell::DefSubclassProc;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::app::{App, APP, WM_SKIP_HEADING};
+use crate::app::{App, APP, ICON_CELL, WM_SKIP_HEADING};
 use crate::drag::Spot;
 use crate::io::Job;
 use crate::shell;
@@ -43,6 +43,8 @@ pub struct Side {
     shown: RefCell<Shown>,
     /// Set while the selection is being changed by the program, not the user.
     is_updating: Cell<bool>,
+    /// The width of the list when its columns were last fitted to it.
+    pub width: Cell<i32>,
 }
 
 #[derive(Default)]
@@ -51,6 +53,7 @@ struct Shown {
     /// The entries as read, compared by address to see whether they changed.
     source: Option<Rc<Vec<Entry>>>,
     arrangement: Arrangement,
+    view: View,
     files: FileList,
 }
 
@@ -80,7 +83,8 @@ impl App {
         let side = &self.sides[index];
         let arrangement = Arrangement {
             sort: pane.sort,
-            grouping: pane.grouping,
+            // Headings are rows, so they need the details view.
+            grouping: if pane.view == View::Details { pane.grouping } else { Grouping::None },
             show_hidden: self.layout.borrow().show_hidden,
             filter: String::new(),
         };
@@ -95,6 +99,7 @@ impl App {
             (shown.location.as_ref() == Some(&pane.location))
                 && same_source
                 && (shown.arrangement == arrangement)
+                && (shown.view == pane.view)
         };
         if is_same {
             return;
@@ -113,11 +118,16 @@ impl App {
             location: Some(pane.location.clone()),
             source,
             arrangement,
+            view: pane.view,
             files,
         });
         // Avoid showing the steps in between.
         send(list, WM_SETREDRAW, 0, 0);
         self.set_row_state(list, usize::MAX, 0);
+        let view = if pane.view == View::Details { LV_VIEW_DETAILS } else { LV_VIEW_ICON };
+        if send(list, LVM_GETVIEW, 0, 0) != (view as isize) {
+            send(list, LVM_SETVIEW, view as usize, 0);
+        }
         send(list, LVM_SETITEMCOUNT, count, 0);
         self.fit_columns(index);
         self.recall(index, &pane.memory, is_arrival);
@@ -144,6 +154,7 @@ impl App {
                 selected: self.selected_rows(index).into_iter().filter_map(name).collect(),
                 focused: usize::try_from(focused).ok().and_then(name),
                 top_row: send(list, LVM_GETTOPINDEX, 0, 0) as usize,
+                scroll: scroll_position(list, shown.view),
             };
             memories.push((index, location.clone(), memory));
         }
@@ -181,7 +192,11 @@ impl App {
             (shown.files.row_count(), selected, focused)
         };
         // Scroll to the end first, so that the wanted row ends up at the top.
-        if count > 0 {
+        let view = side.shown.borrow().view;
+        if view == View::LargeIcons {
+            let distance = memory.scroll - scroll_position(list, view);
+            send(list, LVM_SCROLL, 0, distance as isize);
+        } else if count > 0 {
             send(list, LVM_ENSUREVISIBLE, count - 1, 0);
             send(list, LVM_ENSUREVISIBLE, memory.top_row.min(count - 1), 0);
         }
@@ -190,7 +205,7 @@ impl App {
         }
         if let Some(row) = focused {
             self.add_row_state(list, row, LVIS_FOCUSED.0);
-            if is_arrival && (memory.top_row == 0) {
+            if is_arrival && (memory.top_row == 0) && (memory.scroll == 0) {
                 send(list, LVM_ENSUREVISIBLE, row, 0);
             }
         }
@@ -403,6 +418,10 @@ impl App {
         send(list, LVM_GETITEMRECT, row, &mut area as *mut _ as isize);
         let width = self.text_width(name) + self.scale(40);
         area.right = area.right.max(area.left + width);
+        if self.sides[index].shown.borrow().view == View::LargeIcons {
+            // The name may be on two lines, but the box has one.
+            area.bottom = area.top + self.scale(20);
+        }
         Some(self.to_window(list, area))
     }
 
@@ -560,6 +579,13 @@ impl App {
         match COLUMNS.get(column).map(|(_, key)| *key) {
             Some(SortKey::Name) => {
                 let list = self.sides[index].list.get();
+                if self.sides[index].shown.borrow().view == View::LargeIcons {
+                    // Windows shows up to two lines below each icon.
+                    let available = self.scale(ICON_CELL.0) - self.scale(12);
+                    let fits = |text: &str| self.text_width(text) <= available;
+                    let fits_on_two = |text: &str| format::fits_on_lines(text, 2, &fits);
+                    return format::shorten_name(&entry.name, &fits_on_two);
+                }
                 let width = send(list, LVM_GETCOLUMNWIDTH, NAME_COLUMN, 0) as i32;
                 let available = width - self.scale(28);
                 format::shorten_name(&entry.name, &|text| self.text_width(text) <= available)
@@ -720,6 +746,15 @@ impl App {
         self.show_context_menu(position);
         self.menu_folder.replace(None);
     }
+}
+
+/// How far a view of icons has been scrolled down.
+fn scroll_position(list: HWND, view: View) -> i32 {
+    let mut origin = POINT::default();
+    if view == View::LargeIcons {
+        send(list, LVM_GETORIGIN, 0, &mut origin as *mut _ as isize);
+    }
+    origin.y
 }
 
 /// Copies text into a fixed-size buffer supplied by Windows.

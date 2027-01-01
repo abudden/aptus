@@ -5,6 +5,7 @@ use aptus_core::command::Command;
 use aptus_core::format;
 use aptus_core::i18n::Text;
 use aptus_core::listings::Failure;
+use aptus_core::location::Location;
 use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::*;
@@ -40,6 +41,8 @@ pub enum Hot {
     Nearest(usize),
     /// The gap between a tree and its list.
     Splitter(usize),
+    /// The path above one side of a split tab.
+    Heading(usize),
 }
 
 /// Where the reactive parts are, and what the mouse is doing to them.
@@ -437,6 +440,15 @@ impl App {
         FillRect(dc, &self.areas().content, theme.background);
         let tab = self.session.borrow().tab().clone();
         for (side, pane) in tab.panes.iter().enumerate() {
+            if let Some(heading) = self.heading_area(side) {
+                self.draw_heading(dc, heading, side == tab.active_pane, &pane.location);
+                self.add_hot(heading, Hot::Heading(side));
+                if side == 0 {
+                    let content = self.areas().content;
+                    let gap = RECT { left: heading.right, right: content.right, ..content };
+                    FillRect(dc, &gap, theme.line);
+                }
+            }
             if let Some(splitter) = self.splitter_area(side) {
                 FillRect(dc, &splitter, theme.panel);
                 self.add_hot(splitter, Hot::Splitter(side));
@@ -481,6 +493,18 @@ impl App {
                 left = button.right + self.scale(8);
             }
         }
+    }
+
+    /// Draws the path above one side of a split tab.  The active side is the
+    /// one that the toolbar, address box and shortcuts act on.
+    unsafe fn draw_heading(&self, dc: HDC, area: RECT, is_active: bool, location: &Location) {
+        let (theme, fonts) = (self.theme(), self.fonts());
+        FillRect(dc, &area, if is_active { theme.selection } else { theme.panel });
+        let colour = if is_active { theme.colours.text } else { theme.colours.faint_text };
+        let font = if is_active { fonts.bold } else { fonts.regular };
+        let place =
+            RECT { left: area.left + self.scale(8), right: area.right - self.scale(8), ..area };
+        draw_text(dc, &self.place_name(location), font, colour, place, LINE | DT_PATH_ELLIPSIS);
     }
 
     unsafe fn draw_status(&self, dc: HDC) {
@@ -572,6 +596,10 @@ impl App {
                 self.change(|session| session.activate(index));
                 // SAFETY: the window handle is ours.
                 unsafe { SetCapture(self.window.get()) };
+            }
+            Some(Hot::Heading(side)) => {
+                self.activate_side(side);
+                self.focus_list();
             }
             Some(Hot::Splitter(_)) => {
                 // SAFETY: the window handle is ours.

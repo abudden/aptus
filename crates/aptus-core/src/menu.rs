@@ -60,6 +60,11 @@ fn group_by() -> MenuItem {
     MenuItem::Submenu(Text::MenuGroupBy, commands(&[GroupByNone, GroupByType]))
 }
 
+fn view() -> MenuItem {
+    use Command::*;
+    MenuItem::Submenu(Text::MenuView, commands(&[ViewDetails, ViewLargeIcons]))
+}
+
 /// The commands that open another program in a folder.
 const HERE: &[Command] = &[
     Command::CmderHere,
@@ -97,7 +102,9 @@ pub fn menu_bar(is_available: &dyn Fn(Program) -> bool) -> Vec<(Text, Vec<MenuIt
         (
             Text::MenuView,
             groups(vec![
+                commands(&[ViewDetails, ViewLargeIcons]),
                 vec![sort_by(), group_by()],
+                commands(&[SplitView, OtherSide]),
                 commands(&[ShowTree, ShowHidden, DarkMode]),
                 commands(&[Back, Forward, Up, Refresh]),
                 commands(&[NextTab, PreviousTab]),
@@ -170,7 +177,7 @@ impl MenuKind {
             ],
             MenuKind::Background => &[
                 "new-folder", "new-text-file", "new-shortcut", "-",
-                "sort-by", "group-by", "refresh", "-",
+                "view", "sort-by", "group-by", "refresh", "-",
                 "paste", "undo", "-",
                 "cmder-here", "cygwin-here", "terminal-here", "powershell-here",
                 "hg-workbench", "open-in-explorer", "-",
@@ -181,7 +188,7 @@ impl MenuKind {
 }
 
 /// The names of items that are not commands.
-const SUBMENUS: &[&str] = &["open-with", "7-zip", "sort-by", "group-by"];
+const SUBMENUS: &[&str] = &["open-with", "7-zip", "view", "sort-by", "group-by"];
 
 pub fn is_known_item(item: &str) -> bool {
     (item == "-") || SUBMENUS.contains(&item) || Command::from_id(item).is_some()
@@ -237,6 +244,7 @@ impl Context<'_> {
     fn item(&self, id: &str) -> Option<MenuItem> {
         let is_drive = |(item, _): &(Location, bool)| item.parent() == Some(Location::ThisPc);
         match id {
+            "view" => return Some(view()),
             "sort-by" => return Some(sort_by()),
             "group-by" => return Some(group_by()),
             "open-with" => return self.open_with(),

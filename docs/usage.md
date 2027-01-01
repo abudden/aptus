@@ -30,6 +30,12 @@ The tree shows your own folders (Desktop, Documents and so on), then This PC.
 - Middle-click a folder to open it in a new tab.
 - Hidden files are left out unless "Show hidden files" is ticked in the View menu.
 
+- **Large icons**, in the View menu, shows bigger icons with names below.  Aptus only ever changes the view when you ask.  It applies to one side of one tab until you change it back, and new tabs always start with details.  Files cannot be grouped while shown as icons.
+
+## Two folders side by side
+
+F8 splits the tab, so that each side has its own tree and list.  The path above each side shows where it is.  The highlighted side is the active one: the toolbar, address box, menus and shortcuts all act on it.  Click a side to make it active, or press F6 to change sides.  F8 again keeps only the active side.
+
 ## Changing files
 
 - Copy, cut and paste work within Aptus and with other programs.  Files that have been cut are shown faintly until they are pasted.  Paste always goes into the folder being viewed, even if a file or folder is selected.  To paste into a folder in the tree, right-click it.
@@ -78,6 +84,8 @@ Folders on local disks update almost at once.  Network drives, and drives that c
 | Alt+Right | Forward |
 | Alt+Up | Up |
 | F5 | Refresh |
+| F6 | Go to the other side of a split tab |
+| F8 | Split the tab, or keep only the active side |
 | F9 | Show or hide the directory tree |
 | Alt+D or Ctrl+E | Edit address |
 | Enter | Open |

@@ -194,6 +194,13 @@ Every action is a `Command` in the core, with an identifier and default shortcut
 
 A new tab shows the same folder as the current one, on the grounds that the next folder is often nearby.  This PC was the alternative.
 
+### Views and split tabs
+
+- The view belongs to one side of a tab, like its sorting, and is kept when going to another folder.  The alternative was to return to details in every new folder.  That was rejected because the change would itself be automatic.
+- Large icons are the icons that Windows supplies for each type of file, not pictures of the contents.  Reading the contents would be slow on network drives.
+- Splitting a tab shows the same folder on both sides, with a copy of the tree.  The new side starts with no history.
+- The two trees share one width.
+
 ## 10. Milestones
 
 Each is one or more pull requests, linked to an issue.
@@ -207,4 +214,4 @@ Each is one or more pull requests, linked to an issue.
 | **M4 Refinement** | Split view, locked and renamed tabs, Favourites, pinned folders, large icons, grouping, path completion, address bar commands, dark mode, then phone browsing, overlays and the filter box | All the requirements are met |
 | **M5 Linux** | Choose a toolkit and build the front end on the existing core | To be decided |
 
-M0 is complete.  The code for M1 to M3 is complete (large icons, in the View submenu, come with M4), but has only been tested under Wine, which lacks the newer of Windows' two interfaces for file operations.  That part therefore needs particular attention on a Windows PC.
+M0 is complete.  The code for M1 to M3 is complete, and M4 is in progress, but has only been tested under Wine, which lacks the newer of Windows' two interfaces for file operations.  That part therefore needs particular attention on a Windows PC.

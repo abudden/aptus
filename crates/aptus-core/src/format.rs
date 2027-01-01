@@ -70,6 +70,30 @@ pub fn shorten_name(name: &str, fits: &dyn Fn(&str) -> bool) -> String {
     candidate(shortest)
 }
 
+/// Whether some text fits when wrapped onto a number of lines.
+///
+/// Lines are broken only at spaces, so a word wider than a whole line never
+/// fits, just as in the Windows control that shows the text.  `fits` says whether some text is narrow enough for one line.
+pub fn fits_on_lines(text: &str, lines: usize, fits: &dyn Fn(&str) -> bool) -> bool {
+    let mut line = String::new();
+    let mut used = 1;
+    for word in text.split_inclusive(' ') {
+        if fits(&format!("{line}{}", word.trim_end())) {
+            line.push_str(word);
+            continue;
+        }
+        if !line.is_empty() {
+            used += 1;
+            line.clear();
+        }
+        if !fits(word.trim_end()) {
+            return false;
+        }
+        line.push_str(word);
+    }
+    used <= lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,6 +115,20 @@ mod tests {
         assert_eq!(size(200 * 1024), "200 KB");
         assert_eq!(size(1023 * 1024), "1.00 MB");
         assert_eq!(size(u64::MAX), "16.0 EB");
+    }
+
+    #[test]
+    fn text_is_wrapped_between_words() {
+        let fits = |text: &str| text.chars().count() <= 5;
+        assert!(fits_on_lines("abcde", 1, &fits));
+        assert!(!fits_on_lines("abc def", 1, &fits));
+        assert!(fits_on_lines("abc def", 2, &fits));
+        assert!(!fits_on_lines("abc def ghi", 2, &fits));
+        assert!(!fits_on_lines("abcdefghij", 2, &fits));
+        // A shortened name still ends with its extension.
+        let fits_on_two = |text: &str| fits_on_lines(text, 2, &fits);
+        let shortened = shorten_name("abc defghijk.txt", &fits_on_two);
+        assert!(fits_on_two(&shortened) && shortened.ends_with(".txt"), "{shortened}");
     }
 
     #[test]

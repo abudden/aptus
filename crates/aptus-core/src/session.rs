@@ -50,6 +50,8 @@ pub struct Memory {
     pub selected: Vec<String>,
     pub focused: Option<String>,
     pub top_row: usize,
+    /// How far a view of icons is scrolled, which is not a matter of rows.
+    pub scroll: i32,
 }
 
 impl Pane {
@@ -431,6 +433,20 @@ mod tests {
             assert!(expanded.contains(&at(path)), "{path}");
         }
         assert!(!expanded.contains(&at(r"D:\x\y")));
+    }
+
+    #[test]
+    fn splitting_and_joining_keeps_the_active_side() {
+        let mut session = session(&[r"C:\a"]);
+        session.tab_mut().toggle_split();
+        session.tab_mut().active_pane = 1;
+        session.open(at(r"D:\"));
+        let folders: Vec<_> =
+            session.tab().panes.iter().map(|pane| pane.location.clone()).collect();
+        assert_eq!(folders, [at(r"C:\a"), at(r"D:\")]);
+        session.tab_mut().toggle_split();
+        assert_eq!(paths(&session), [r"D:\"]);
+        assert_eq!(session.tab().active_pane, 0);
     }
 
     #[test]

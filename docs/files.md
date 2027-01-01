@@ -12,7 +12,7 @@ Your settings.  The file is optional, and Aptus only ever creates it, when you f
 | `[menus]` | The items of the `file`, `folder` and `background` menus, in order, with `"-"` for a dividing line |
 | `[commands.<name>]` | A command of your own, with its `name`, `program` and `arguments`.  Add `<name>` to a menu to see it |
 
-Any command of Aptus can be put in a menu, using the names in [`en-GB.lang`](../crates/aptus-core/locales/en-GB.lang) without `command.`.  The submenus are `open-with`, `7-zip`, `sort-by` and `group-by`.
+Any command of Aptus can be put in a menu, using the names in [`en-GB.lang`](../crates/aptus-core/locales/en-GB.lang) without `command.`.  The submenus are `open-with`, `7-zip`, `view`, `sort-by` and `group-by`.
 
 A misspelt item is left out and the rest of the file is used.  If the file cannot be understood at all, Aptus says so and uses its usual settings.  "Check external commands" in the Tools menu gives the details.
 
