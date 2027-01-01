@@ -1452,7 +1452,7 @@ impl App {
                 crate::report::show(self, title, &self.shortcuts_report());
             }
             Command::About => {
-                let version = [("version", env!("CARGO_PKG_VERSION"))];
+                let version = [("version", env!("APTUS_VERSION"))];
                 let text = self.translations.format(Text::AboutText, &version);
                 let title = self.translations.command(command);
                 crate::report::show(self, title, &text.replace('|', "\r\n\r\n"));

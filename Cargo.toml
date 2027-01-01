@@ -3,6 +3,8 @@ resolver = "2"
 members = ["crates/aptus-core", "crates/aptus-win"]
 
 [workspace.package]
+# Cargo needs a number, but nobody sees it.  The real one comes from Git: see
+# docs/building.md.
 version = "0.0.1"
 edition = "2021"
 license = "GPL-3.0-only"

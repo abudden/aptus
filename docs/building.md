@@ -12,6 +12,19 @@ The first run takes several minutes, because it downloads the Rust image.  Later
 
 To use a different Rust image, such as one from a local mirror, set `RUST_IMAGE` before running a script.
 
+## Version numbers
+
+Help > About shows a version number that comes from Git when the program is built, such as `v0.1.0-3-5833e5f92dcc`: the latest tag, the number of commits since then, and the commit.  A `+` at the end means that files had been changed since that commit.  Without any tags it is just the commit, and without Git, as when building from a downloaded archive, it is "unknown".
+
+So a new version only needs a tag:
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+A clone that was made before the tag needs `git fetch --tags`.
+
 ## Building on Windows
 
 There are two ways.  The first needs the fewest programs and gives the same result as on Linux.  The second compiles faster, and is better for changing the code.
