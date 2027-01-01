@@ -299,6 +299,25 @@ impl Session {
         Opened::SameTab
     }
 
+    /// Follows a folder that has been renamed.  Even locked tabs do so, as
+    /// they still show the same folder.
+    pub fn relocate(&mut self, from: &Location, to: &Location) {
+        let closed = self.closed.iter_mut().map(|closed| &mut closed.tab);
+        for pane in self.tabs.iter_mut().chain(closed).flat_map(|tab| tab.panes.iter_mut()) {
+            let current = std::iter::once(&mut pane.location);
+            for place in current.chain(&mut pane.back).chain(&mut pane.forward) {
+                if let Some(new) = place.relocated(from, to) {
+                    *place = new;
+                }
+            }
+            let expanded = std::mem::take(&mut pane.expanded);
+            pane.expanded = expanded
+                .into_iter()
+                .map(|place| place.relocated(from, to).unwrap_or(place))
+                .collect();
+        }
+    }
+
     /// Goes up one level, if there is one.
     pub fn up(&mut self) -> Opened {
         match self.tab().pane().location.parent() {
@@ -421,6 +440,15 @@ mod tests {
         assert_eq!(session.tab().pane().memory.focused.as_deref(), Some("b"));
         session.open(at(r"D:\"));
         assert_eq!(session.tab().pane().memory.focused, None);
+    }
+
+    #[test]
+    fn tabs_follow_a_renamed_folder() {
+        let mut session = session(&[r"C:\old\a", r"D:\old"]);
+        session.relocate(&at(r"C:\old"), &at(r"C:\new"));
+        assert_eq!(paths(&session), [r"C:\new\a", r"D:\old"]);
+        assert!(session.tabs()[0].panes[0].expanded.contains(&at(r"C:\new")));
+        assert!(!session.tabs()[0].panes[0].expanded.contains(&at(r"C:\old")));
     }
 
     #[test]

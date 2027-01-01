@@ -24,6 +24,7 @@ If the prototype misses the speed targets or either limitation proves unworkable
 
 - **`aptus-core`**: tabs, history, locking, tree state, sorting, grouping, path completion, menu definitions, configuration and translations.  It has no Windows code, so its tests run on Linux.
 - **`aptus-win`**: the windows, controls and menus, and everything that calls Windows.  It contains as little logic as possible.  All disk access is in its `io` module.
+- **File operation mode**: the same executable again, started for each copy, move or deletion (section 5).
 - **Helper mode**: the same executable started with a hidden option, so there is still only one file to copy.  Third-party shell extensions are loaded only here.
 
 The first plan had a third crate, `aptus-platform`, with interfaces for the disk and a fake implementation that could simulate slow and failing drives.  Instead, the decisions about such drives are in the core's `listings` module, which is told what happened rather than calling anything.  Tests can therefore play the part of a failing drive directly, without interfaces that would have only one real user.  If a Linux front end needs shared interfaces, they can be added then.
@@ -92,6 +93,22 @@ Overlays are requested from the helper after a folder is displayed and drawn whe
 - Tabs that are not visible are not updated, but are read again when they are shown.
 - A folder that could not be opened is tried again after twice as long as the last attempt took, and at least every minute.
 - Only one failed tree folder is tried on each drive at a time, so that a dead server is not kept busy.
+
+### Changing files
+
+**Chosen:** each copy, move or deletion runs in a short-lived process of its own (the same executable with a hidden option), which uses Windows' standard file operations and so shows Windows' usual progress, conflict and permission windows.
+
+**Alternatives:** running them on a thread of the main window's process is simpler, but Windows can load other vendors' extensions to handle them, and a crash there would take Aptus with it.  Writing our own copying code would give full control, but would need its own progress and conflict windows, and is easy to get wrong.
+
+**What follows:**
+
+- The request says explicitly whether to recycle or to delete permanently.  Once chosen, nothing looks at the Shift key again.
+- A request that arrives incomplete is refused, so a failure cannot cause only part of a list to be acted on.
+- The process reports the new path of each item, including its place in the Recycle Bin.  Undo moves items back to exactly where they were.
+- Copies continue if Aptus is closed or fails, but can then no longer be undone.
+- Renaming and creating single items need no windows, so they are done directly on a background thread.  Neither can replace an existing file.
+- When files are moved into Aptus by dragging, Aptus moves them itself and tells the other program that nothing is left to do, so that program cannot delete the originals.
+- Aptus's Undo is separate from Explorer's.
 
 ### Speed targets
 
@@ -176,4 +193,4 @@ Each is one or more pull requests, linked to an issue.
 | **M4 Refinement** | Split view, locked and renamed tabs, Favourites, pinned folders, large icons, grouping, path completion, address bar commands, dark mode, then phone browsing, overlays and the filter box | All the requirements are met |
 | **M5 Linux** | Choose a toolkit and build the front end on the existing core | To be decided |
 
-M0 is complete.  The code for M1 is complete, but has only been tested under Wine.
+M0 is complete.  The code for M1 and M2 is complete, but has only been tested under Wine, which lacks the newer of Windows' two interfaces for file operations.  That part therefore needs particular attention on a Windows PC.

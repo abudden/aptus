@@ -91,6 +91,20 @@ impl Location {
         (self == other) || self.ancestors().contains(other)
     }
 
+    /// Where this will be once `from` has been renamed to `to`, or `None` if it
+    /// is not affected.
+    pub fn relocated(&self, from: &Location, to: &Location) -> Option<Location> {
+        let levels = std::iter::once(self.clone()).chain(self.ancestors());
+        let depth = levels.take_while(|place| place != from).count();
+        if !self.is_within(from) {
+            return None;
+        }
+        // Rebuild the path from the names below the renamed folder.
+        let path = self.as_path()?;
+        let below: Vec<&str> = path.rsplit('\\').take(depth).collect();
+        Some(below.into_iter().rev().fold(to.clone(), |place, name| place.child(name)))
+    }
+
     fn text(&self) -> &str {
         self.as_path().unwrap_or(THIS_PC)
     }
@@ -179,6 +193,16 @@ mod tests {
         assert_eq!(at(r"C:\Users"), at(r"c:\USERS"));
         assert!(at(r"c:\users\me").is_within(&at(r"C:\Users")));
         assert!(!at(r"C:\Users2").is_within(&at(r"C:\Users")));
+    }
+
+    #[test]
+    fn following_a_renamed_folder() {
+        let (from, to) = (at(r"C:\a\old"), at(r"C:\a\new"));
+        assert_eq!(at(r"C:\a\old").relocated(&from, &to), Some(to.clone()));
+        assert_eq!(at(r"c:\A\OLD\x\y").relocated(&from, &to), Some(at(r"C:\a\new\x\y")));
+        assert_eq!(at(r"C:\a\older").relocated(&from, &to), None);
+        assert_eq!(at(r"C:\a").relocated(&from, &to), None);
+        assert_eq!(Location::ThisPc.relocated(&from, &to), None);
     }
 
     #[test]

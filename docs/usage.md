@@ -30,6 +30,17 @@ The tree shows your own folders (Desktop, Documents and so on), then This PC.
 - Middle-click a folder to open it in a new tab.
 - Hidden files are left out unless "Show hidden files" is ticked in the View menu.
 
+## Changing files
+
+- Copy, cut and paste work within Aptus and with other programs.  Files that have been cut are shown faintly until they are pasted.  Paste always goes into the folder being viewed, even if a file or folder is selected.  To paste into a folder in the tree, right-click it.
+- Drag files to a folder in the list or tree, to empty space in the list, to a tab, or to another program.  As in Explorer, this moves within a drive and copies between drives.  Hold Ctrl to copy or Shift to move.  Waiting over a tab or a closed tree folder opens it.
+- **Delete** sends to the Recycle Bin without asking.  Network and USB drives have no Recycle Bin, so there Aptus warns that the deletion is permanent and asks first.  It also asks before deleting a folder with the Delete key in the tree, or from its menu there.
+- **Shift+Delete** always deletes permanently, after asking once.
+- **Undo** reverses the last copy, move, rename, new item or deletion to the Recycle Bin, and can be repeated for up to 50 of them.  A copied or new file goes to the Recycle Bin.  Permanent deletions cannot be undone, and closing Aptus forgets what could be.
+- New Folder and New Text File create the item at once and let you type its name.  Press Escape to keep the suggested name.
+- Renaming never replaces another file.  Tabs showing a renamed folder follow it.
+- Long copies show Windows' own progress window, and carry on if Aptus is closed.
+
 ## Folders that cannot be opened
 
 If a folder is missing or its drive is unavailable, the tab says why and stays where it is.  Aptus keeps trying, and shows the folder as soon as it can.  "Go to the nearest available folder" goes up to the first folder that can be opened.
@@ -55,6 +66,13 @@ Folders on local disks update almost at once.  Network drives, and drives that c
 | Alt+D or Ctrl+E | Edit address |
 | Enter | Open |
 | Ctrl+Enter | Open in new tab |
+| Ctrl+X, Ctrl+C, Ctrl+V | Cut, copy, paste |
+| Delete | Move to the Recycle Bin |
+| Shift+Delete | Delete permanently |
+| F2 | Rename |
+| Ctrl+Z | Undo |
+| Ctrl+Shift+N | New folder |
+| Ctrl+N | New text file |
 | Ctrl+A | Select all |
 | Ctrl+Shift+C | Copy as path |
 | Ctrl+H | Show hidden files |

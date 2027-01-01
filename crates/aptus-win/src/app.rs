@@ -24,9 +24,11 @@ use std::time::{Duration, Instant};
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::DataExchange::{
+    AddClipboardFormatListener, GetClipboardOwner, COPYDATASTRUCT,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
@@ -34,9 +36,11 @@ use windows::Win32::UI::Shell::SetWindowSubclass;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::chrome::Chrome;
+use crate::drag::{self, Dragging};
 use crate::helper_client::HelperState;
 use crate::io::{self, Io, Job, Reply};
 use crate::list::{list_procedure, Side, COLUMNS};
+use crate::operations::{Finished, Operations};
 use crate::popup::Menus;
 use crate::shell::{Drive, DriveKind, TypeCache};
 use crate::theme::{self, Fonts, Theme};
@@ -47,6 +51,8 @@ use crate::{clipboard, keyboard, log};
 const WM_IO_REPLY: u32 = WM_APP + 1;
 pub const WM_HELPER_EVENT: u32 = WM_APP + 2;
 const WM_CHANGED: u32 = WM_APP + 3;
+/// A change to files has been made, or has failed.
+pub const WM_FINISHED: u32 = WM_APP + 6;
 /// Moves the selection off a heading, once the list has finished changing it.
 pub const WM_SKIP_HEADING: u32 = WM_APP + 4;
 /// Runs the command at the given position in `Command::ALL`.
@@ -80,12 +86,16 @@ pub struct App {
     pub window: Cell<HWND>,
     /// The box showing the current path.
     pub address: Cell<HWND>,
-    /// The box for renaming a tab, which exists only while in use.
-    pub tab_name: Cell<HWND>,
+    /// The box for typing a new name, which exists only while in use.
+    pub edit: Cell<HWND>,
     pub sides: [Side; 2],
     pub chrome: Chrome,
     pub menus: Menus,
     pub helper: HelperState,
+    pub operations: Operations,
+    pub dragging: Dragging,
+    /// Files that have been cut, and so are shown faintly.
+    pub cut: RefCell<HashSet<Location>>,
 
     pub translations: Translations,
     pub types: TypeCache,
@@ -137,8 +147,8 @@ pub struct Options {
 pub fn run(options: Options) {
     // SAFETY: ordinary single-threaded window creation and message handling.
     unsafe {
-        // Looking up icons requires COM.
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // Icons require COM, and dragging requires the rest of OLE.
+        let _ = OleInitialize(None);
         theme::register_fonts();
         // There is one per process and it is needed until exit, so leaking it
         // is simpler and safer than freeing it.
@@ -188,11 +198,14 @@ impl App {
         App {
             window: Cell::default(),
             address: Cell::default(),
-            tab_name: Cell::default(),
+            edit: Cell::default(),
             sides: Default::default(),
             chrome: Chrome::default(),
             menus: Menus::default(),
             helper: HelperState::default(),
+            operations: Operations::default(),
+            dragging: Dragging::default(),
+            cut: RefCell::default(),
             translations: Translations::uk_english(),
             types: TypeCache::default(),
             icons: RefCell::default(),
@@ -309,6 +322,8 @@ impl App {
             side.tree.control.set(self.create_tree(index)?);
             side.list.set(self.create_list(index)?);
         }
+        drag::accept_drops(window);
+        let _ = AddClipboardFormatListener(window);
         self.apply_theme();
         self.set_dpi(GetDpiForWindow(window));
         let is_maximised = self.restore_placement();
@@ -341,6 +356,8 @@ impl App {
         let extended = (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP) as usize;
         send(list, LVM_SETEXTENDEDLISTVIEWSTYLE, extended, extended as isize);
         send(list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, TypeCache::image_list().0);
+        // Ask whether a file has been cut whenever its row is drawn.
+        send(list, LVM_SETCALLBACKMASK, LVIS_CUT.0 as usize, 0);
         let _ = SetWindowSubclass(list, Some(list_procedure), 1, index);
         for (position, (_, key)) in COLUMNS.iter().enumerate() {
             let column = LVCOLUMNW {
@@ -564,6 +581,7 @@ impl App {
         }
         self.watch_visible_folders();
         self.arrange();
+        self.select_awaited();
     }
 
     /// Puts the current path back into the address box.
@@ -971,17 +989,33 @@ impl App {
         if (command == Command::LockTab) && is_locked {
             return self.translations.get(Text::UnlockTab).to_string();
         }
+        if let Some(text) = self.undo_text().filter(|_| command == Command::Undo) {
+            return self.translations.get(text).to_string();
+        }
         self.translations.command(command).to_string()
     }
 
     /// The toolbar's buttons, and whether each shows its name.
     pub fn toolbar_commands(&self) -> &'static [(Command, bool)] {
-        &[(Command::Back, false), (Command::Forward, false), (Command::Up, false)]
+        &[
+            (Command::Back, false),
+            (Command::Forward, false),
+            (Command::Up, false),
+            (Command::NewFolder, true),
+            (Command::NewTextFile, true),
+        ]
     }
 
     /// The icon shown beside a toolbar button's name.
-    pub fn command_icon(&self, _command: Command) -> Option<i32> {
-        None
+    pub fn command_icon(&self, command: Command) -> Option<i32> {
+        match command {
+            Command::NewFolder => Some(self.types.folder().icon),
+            Command::NewTextFile => {
+                let entry = Entry { name: "a.txt".to_string(), ..Entry::default() };
+                Some(self.types.get(&entry).icon)
+            }
+            _ => None,
+        }
     }
 
     pub fn command_state(&self, command: Command) -> CommandState {
@@ -995,6 +1029,9 @@ impl App {
             Command::Up => pane.location.parent().is_some(),
             Command::CloseTab => (!tab.locked) && (session.tabs().len() > 1),
             Command::UndoCloseTab => session.can_undo_close(),
+            Command::Undo => self.undo_text().is_some(),
+            Command::Paste => pane.location.as_path().is_some() && clipboard::has_files(),
+            Command::NewFolder | Command::NewTextFile => pane.location.as_path().is_some(),
             _ => true,
         };
         let is_checked = match command {
@@ -1063,6 +1100,25 @@ impl App {
                 let _ = unsafe { SetFocus(Some(self.address.get())) };
                 send(self.address.get(), EM_SETSEL, 0, -1);
             }
+            Command::Undo => self.undo(),
+            Command::Cut | Command::Copy => {
+                let is_cut = command == Command::Cut;
+                self.copy_selection(is_cut);
+                let cut = self.selection().into_iter().map(|(location, _)| location);
+                self.cut.replace(if is_cut { cut.collect() } else { HashSet::new() });
+                self.repaint_lists();
+            }
+            Command::Paste => {
+                // On a folder in the tree, paste into that folder.  Otherwise
+                // paste into the current one, whatever is selected.
+                let target = self.menu_target.borrow().clone();
+                self.paste_into(&target.unwrap_or(here));
+            }
+            Command::Delete => self.delete_selection(false),
+            Command::DeletePermanently => self.delete_selection(true),
+            Command::Rename => self.start_renaming(),
+            Command::NewFolder => self.create_item(true),
+            Command::NewTextFile => self.create_item(false),
             Command::SelectAll => self.select_all(),
             Command::ShowTree => self.change(|session| {
                 let tab = session.tab_mut();
@@ -1120,59 +1176,89 @@ impl App {
         }
     }
 
-    // ----- Renaming a tab -----
+    // ----- Typing a new name -----
 
     fn start_renaming_tab(&self) {
-        self.finish_renaming_tab(false);
+        self.finish_editing(false);
         let index = self.session.borrow().active_index();
         let title = self.tab_title(self.session.borrow().tab());
-        let Some(area) = self.tab_area(index) else {
-            return;
-        };
-        // SAFETY: the control is created, filled and focused here, and
-        // destroyed by `finish_renaming_tab`.
-        unsafe {
-            let style = (ES_AUTOHSCROLL as u32) | WS_BORDER.0 | WS_VISIBLE.0;
-            let Ok(edit) = self.create_child(w!("EDIT"), style) else {
-                return;
-            };
-            let (width, height) = (area.right - area.left, area.bottom - area.top);
-            let width = width.max(self.scale(160));
-            let _ = SetWindowPos(
-                edit,
-                Some(HWND_TOP),
-                area.left,
-                area.top,
-                width,
-                height,
-                SWP_SHOWWINDOW,
-            );
-            send(edit, WM_SETFONT, self.fonts().regular.0 as usize, 1);
-            let title = wide(&title);
-            send(edit, WM_SETTEXT, 0, title.as_ptr() as isize);
-            send(edit, EM_SETSEL, 0, -1);
-            self.tab_name.set(edit);
-            let _ = SetFocus(Some(edit));
+        if let Some(area) = self.tab_area(index) {
+            self.show_edit(area, &title);
         }
     }
 
-    /// Ends renaming.  An empty name goes back to following the folder.
-    pub fn finish_renaming_tab(&self, accept: bool) {
-        let edit = self.tab_name.take();
+    /// Shows a box for typing a new name, with all of its text selected.
+    pub fn show_edit(&self, area: RECT, text: &str) -> Option<HWND> {
+        // SAFETY: the control is created, filled and focused here, and
+        // destroyed by `finish_editing`.
+        unsafe {
+            let style = (ES_AUTOHSCROLL as u32) | WS_BORDER.0;
+            let edit = self.create_child(w!("EDIT"), style).ok()?;
+            let width = (area.right - area.left).max(self.scale(160));
+            let (height, flags) = (area.bottom - area.top, SWP_SHOWWINDOW);
+            let _ = SetWindowPos(edit, Some(HWND_TOP), area.left, area.top, width, height, flags);
+            send(edit, WM_SETFONT, self.fonts().regular.0 as usize, 1);
+            let text = wide(text);
+            send(edit, WM_SETTEXT, 0, text.as_ptr() as isize);
+            send(edit, EM_SETSEL, 0, -1);
+            self.edit.set(edit);
+            let _ = SetFocus(Some(edit));
+            Some(edit)
+        }
+    }
+
+    /// Accepts or abandons the name being typed.
+    pub fn finish_editing(&self, accept: bool) {
+        self.close_edit(accept, false);
+    }
+
+    /// The box has lost the focus, so it must close whatever it contains.
+    fn leave_edit(&self) {
+        self.close_edit(true, true);
+    }
+
+    fn close_edit(&self, accept: bool, is_leaving: bool) {
+        let edit = self.edit.get();
         if edit.is_invalid() {
             return;
         }
         let name = win::text_of_control(edit).trim().to_string();
+        let is_file = self.operations.renaming.borrow().is_some();
+        if accept && is_file && (!self.accept_new_name(&name, is_leaving)) {
+            return;
+        }
+        // Forget it first, as destroying it takes away the focus.
+        self.edit.set(HWND::default());
+        self.operations.renaming.replace(None);
         // SAFETY: the control is ours and is no longer referred to.
         let _ = unsafe { DestroyWindow(edit) };
-        if accept {
+        if accept && (!is_file) {
+            // An empty name goes back to following the folder.
             self.change(|session| {
                 let is_custom =
                     (!name.is_empty()) && (name != self.short_name(&session.tab().pane().location));
                 session.tab_mut().custom_name = is_custom.then_some(name);
             });
         }
-        self.focus_list();
+        if !is_leaving {
+            self.focus_list();
+        }
+    }
+
+    /// Reads a folder again if it is on screen.
+    pub fn folder_changed(&self, folder: &Location) {
+        if self.visible_folders().contains(folder) {
+            self.read(folder);
+        }
+    }
+
+    pub fn repaint_lists(&self) {
+        for side in &self.sides {
+            for control in [side.list.get(), side.tree.control.get()] {
+                // SAFETY: the control is ours.
+                let _ = unsafe { InvalidateRect(Some(control), None, false) };
+            }
+        }
     }
 
     // ----- Saving -----
@@ -1260,11 +1346,11 @@ unsafe extern "system" fn window_procedure(
             return LRESULT(theme.background.0 as isize);
         }
         WM_COMMAND => {
-            // Clicking elsewhere accepts the new name of a tab.
+            // Clicking elsewhere accepts a new name.
             let source = HWND(lparam.0 as *mut _);
             let notification = ((wparam.0 >> 16) & 0xFFFF) as u32;
-            if (notification == EN_KILLFOCUS) && (source == app.tab_name.get()) {
-                app.finish_renaming_tab(true);
+            if (notification == EN_KILLFOCUS) && (source == app.edit.get()) {
+                app.leave_edit();
             }
         }
         WM_MEASUREITEM => {
@@ -1311,6 +1397,15 @@ unsafe extern "system" fn window_procedure(
             let _ = SetForegroundWindow(window);
             return LRESULT(1);
         }
+        WM_FINISHED => app.change_finished(receive::<Finished>(lparam)),
+        WM_CLIPBOARDUPDATE => {
+            // Something else was copied, so the files are no longer cut.
+            let is_ours = GetClipboardOwner().is_ok_and(|owner| owner == window);
+            if (!is_ours) || (!clipboard::has_files()) {
+                app.cut.borrow_mut().clear();
+                app.repaint_lists();
+            }
+        }
         WM_CHANGED => app.note_changes(receive::<Changed>(lparam)),
         // A drive has been added or removed.
         WM_DEVICECHANGE => app.read(&Location::ThisPc),
@@ -1340,6 +1435,7 @@ unsafe extern "system" fn window_procedure(
             app.remember();
             app.remember_placement();
             app.save_finally();
+            drag::stop_accepting_drops(window);
             // End the helper now, rather than leaving it to notice.
             app.stop_helper();
             PostQuitMessage(0);

@@ -15,6 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, LoadCursorW, SetCursor, IDC_SIZEWE};
 
 use crate::app::App;
+use crate::drag::Spot;
 use crate::io::Job;
 use crate::shell::TypeCache;
 use crate::win::draw_text;
@@ -214,6 +215,11 @@ impl App {
             .collect()
     }
 
+    /// The tab at a point in the window.
+    pub fn tab_at(&self, point: POINT) -> Option<usize> {
+        self.tab_areas().iter().position(|area| contains(area, point))
+    }
+
     /// The area of a tab, for placing the box that renames it.
     pub fn tab_area(&self, index: usize) -> Option<RECT> {
         self.tab_areas().get(index).copied()
@@ -344,8 +350,10 @@ impl App {
         for (index, (area, tab)) in areas.iter().zip(&tabs).enumerate() {
             let is_active = index == active;
             let hovered = self.chrome.hovered.get();
-            let is_hovered =
-                (hovered == Some(Hot::Tab(index))) || (hovered == Some(Hot::CloseTab(index)));
+            let is_drop = *self.dragging.spot.borrow() == Some(Spot::Tab(index));
+            let is_hovered = is_drop
+                || (hovered == Some(Hot::Tab(index)))
+                || (hovered == Some(Hot::CloseTab(index)));
             let fill = if is_active {
                 theme.background
             } else if is_hovered {

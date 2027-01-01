@@ -17,6 +17,7 @@ dependencies = [
  "aptus-core",
  "embed-resource",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

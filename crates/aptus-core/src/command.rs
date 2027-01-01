@@ -38,6 +38,15 @@ define_commands! {
     Up => "up", ["Alt+Up"];
     Refresh => "refresh", ["F5"];
     EditAddress => "edit-address", ["Alt+D", "Ctrl+E"];
+    Undo => "undo", ["Ctrl+Z"];
+    Cut => "cut", ["Ctrl+X"];
+    Copy => "copy", ["Ctrl+C"];
+    Paste => "paste", ["Ctrl+V"];
+    Delete => "delete", ["Delete"];
+    DeletePermanently => "delete-permanently", ["Shift+Delete"];
+    Rename => "rename", ["F2"];
+    NewFolder => "new-folder", ["Ctrl+Shift+N"];
+    NewTextFile => "new-text-file", ["Ctrl+N"];
     SelectAll => "select-all", ["Ctrl+A"];
     ShowTree => "show-tree", ["F9"];
     ShowHidden => "show-hidden", ["Ctrl+H"];
@@ -56,6 +65,22 @@ define_commands! {
 }
 
 impl Command {
+    /// Whether it acts on the selected files or folders.
+    pub fn is_for_items(self) -> bool {
+        use Command::*;
+        matches!(
+            self,
+            Cut | Copy
+                | Delete
+                | DeletePermanently
+                | Rename
+                | Open
+                | OpenInNewTab
+                | CopyAsPath
+                | ShowMoreOptions
+        )
+    }
+
     pub fn from_id(id: &str) -> Option<Command> {
         Command::ALL.iter().copied().find(|command| command.id() == id)
     }
