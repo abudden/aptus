@@ -37,6 +37,10 @@
 # [icons]
 # overlays = false
 
+## Whether questions, such as before deleting for good, make a sound.
+# [sounds]
+# questions = true
+
 ## Commands of your own.  To see this one, add "count-lines" to a menu above.
 ## In the arguments, {path} is the selected file, {folder} is the current
 ## folder, and "{paths}" on its own gives every selected file.

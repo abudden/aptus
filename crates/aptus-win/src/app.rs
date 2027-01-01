@@ -50,7 +50,7 @@ use crate::shell::{Drive, DriveKind, TypeCache};
 use crate::theme::{self, Fonts, Theme};
 use crate::watch::{Changed, Watcher};
 use crate::win::{self, pointer, position_of, receive, send, wide, Mailbox, HANDLED};
-use crate::{clipboard, keyboard, log};
+use crate::{clipboard, keyboard, log, shell};
 
 const WM_IO_REPLY: u32 = WM_APP + 1;
 pub const WM_HELPER_EVENT: u32 = WM_APP + 2;
@@ -62,6 +62,7 @@ pub const WM_SKIP_HEADING: u32 = WM_APP + 4;
 /// Runs the command at the given position in `Command::ALL`.
 pub const WM_RUN_COMMAND: u32 = WM_APP + 5;
 pub const WM_OVERLAY_EVENT: u32 = WM_APP + 7;
+const WM_ASSOCIATIONS: u32 = WM_APP + 8;
 
 pub const HELPER_TIMER: usize = 1;
 const SAVE_TIMER: usize = 2;
@@ -989,6 +990,7 @@ impl App {
         self.start_helper();
         self.check_settings();
         self.look_for_phones();
+        shell::watch_associations(self.window.get(), WM_ASSOCIATIONS);
         // SAFETY: the timer belongs to our window.
         unsafe { SetTimer(Some(self.window.get()), CHECK_TIMER, CHECK_INTERVAL_MS, None) };
         // The names of the drives are needed for tabs as well as This PC.
@@ -1299,6 +1301,7 @@ impl App {
                 if here == Location::ThisPc {
                     self.look_for_phones();
                 }
+                self.associations_changed();
                 self.show();
                 self.overlays_may_have_changed();
             }
@@ -1332,6 +1335,7 @@ impl App {
             Command::NewFolder => self.create_item(true),
             Command::NewTextFile => self.create_item(false),
             Command::SelectAll => self.select_all(),
+            Command::SelectNone => self.select_names(&[]),
             Command::SplitView => self.change(|session| session.tab_mut().toggle_split()),
             Command::OtherSide => {
                 let count = self.session.borrow().tab().panes.len();
@@ -1716,6 +1720,7 @@ unsafe extern "system" fn window_procedure(
             app.check_settings_later();
         }
         WM_IO_REPLY => app.received(receive::<Reply>(lparam)),
+        WM_ASSOCIATIONS => app.associations_changed(),
         WM_OVERLAY_EVENT => app.overlays_reported(receive(lparam)),
         WM_HELPER_EVENT => app.helper_reported(receive(lparam)),
         WM_SKIP_HEADING => app.skip_heading(lparam.0 as usize, wparam.0),

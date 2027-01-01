@@ -20,6 +20,16 @@ pub enum Place {
     Search(&'static str),
     /// An entry in Windows' "Send to" menu whose name contains this.
     SendTo(&'static str),
+    /// A registry key whose text is a command that starts this program.
+    Command { key: &'static str, name: &'static str },
+    /// A registry key that gives the path of a library, when the program is in
+    /// the library's folder or up to two folders above.
+    Above { key: &'static str, name: &'static str },
+    /// Any command added to the right-click menu of all files that starts this
+    /// program.
+    Verb(&'static str),
+    /// The program that opens a type of file, if it is this one.
+    Opens { extension: &'static str, name: &'static str },
 }
 
 /// What finding programs needs to know about the computer.
@@ -29,6 +39,11 @@ pub trait Lookup {
     fn registry(&self, key: &str, value: &str) -> Option<String>;
     fn exists(&self, path: &str) -> bool;
     fn send_to(&self, part: &str) -> Option<String>;
+    /// The commands that programs have added to the right-click menu of all
+    /// files.
+    fn verbs(&self) -> Vec<String>;
+    /// The program that opens a type of file, given with its dot.
+    fn opener(&self, extension: &str) -> Option<String>;
 }
 
 macro_rules! define_programs {
@@ -61,6 +76,20 @@ define_programs! {
     Vim => "vim", ProgramVim, [
         Registry { key: r"SOFTWARE\Vim\Gvim", value: "path", suffix: "" },
         AppPath("gvim.exe"),
+        // The extension that adds "Edit with Vim" to Explorer's menu.
+        Above {
+            key: r"SOFTWARE\Classes\CLSID\{51EEE242-AD87-11d3-9C1E-0090278BBD99}\InProcServer32",
+            name: "gvim.exe",
+        },
+        Command { key: r"SOFTWARE\Classes\Applications\gvim.exe\shell\edit\command", name: "gvim.exe" },
+        Command { key: r"SOFTWARE\Classes\Applications\gvim.exe\shell\open\command", name: "gvim.exe" },
+        Verb("gvim.exe"),
+        Opens { extension: ".txt", name: "gvim.exe" },
+        Opens { extension: ".vim", name: "gvim.exe" },
+        Path(r"C:\Vim\gvim.exe"),
+        Path(r"C:\Vim\vim92\gvim.exe"),
+        Path(r"C:\Vim\vim91\gvim.exe"),
+        Path(r"C:\Vim\vim90\gvim.exe"),
         Path(r"%ProgramFiles%\Vim\vim92\gvim.exe"),
         Path(r"%ProgramFiles%\Vim\vim91\gvim.exe"),
         Path(r"%ProgramFiles%\Vim\vim90\gvim.exe"),
@@ -148,6 +177,31 @@ fn expand(text: &str, lookup: &dyn Lookup) -> Option<String> {
     Some(result)
 }
 
+/// The program at the start of a command, if it has the right name.
+fn program_in(command: &str, name: &str) -> Option<String> {
+    let (program, _) = crate::address::split_command(command);
+    // A path with spaces should be in quotation marks, but is not always.
+    let end = command.to_lowercase().find(&name.to_lowercase()).map(|start| start + name.len());
+    let unquoted = || command.get(..end?).map(|path| path.trim_start_matches('"').to_string());
+    if is_named(program, name) {
+        Some(program.to_string())
+    } else {
+        unquoted().filter(|path| is_named(path, name))
+    }
+}
+
+/// Whether a path leads to a file of this name.
+fn is_named(path: &str, name: &str) -> bool {
+    path.rsplit('\\').next().is_some_and(|last| last.eq_ignore_ascii_case(name))
+}
+
+/// The same name in the folder of a file, and in the two folders above.
+fn above(file: &str, name: &str) -> Vec<String> {
+    let folders =
+        std::iter::successors(Some(file), |path| path.rsplit_once('\\').map(|(up, _)| up));
+    folders.skip(1).take(3).map(|folder| format!(r"{folder}\{name}")).collect()
+}
+
 /// Looks for a program.  A path chosen by the user is the only one tried.
 pub fn find(program: Program, chosen: Option<&str>, lookup: &dyn Lookup) -> Search {
     let mut tried = Vec::new();
@@ -190,6 +244,25 @@ pub fn find(program: Program, chosen: Option<&str>, lookup: &dyn Lookup) -> Sear
                 .find(|path| lookup.exists(path));
             check(format!(r"%PATH%\{name}"), path)
         }
+        Place::Command { key, name } => {
+            let path = lookup.registry(key, "").and_then(|command| program_in(&command, name));
+            check(key.to_string(), path)
+        }
+        Place::Above { key, name } => {
+            let library = lookup.registry(key, "");
+            let paths = library.map(|library| above(library.trim_matches('"'), name));
+            let paths = paths.unwrap_or_default();
+            let path = paths.iter().find(|path| lookup.exists(path)).or(paths.first());
+            check(key.to_string(), path.cloned())
+        }
+        Place::Verb(name) => {
+            let path = lookup.verbs().iter().find_map(|command| program_in(command, name));
+            check(r"SOFTWARE\Classes\*\shell".to_string(), path)
+        }
+        Place::Opens { extension, name } => {
+            let path = lookup.opener(extension).filter(|path| is_named(path, name));
+            check(format!("*{extension}"), path)
+        }
         Place::SendTo(part) => {
             let path = lookup.send_to(part);
             check(format!(r"%APPDATA%\Microsoft\Windows\SendTo\*{part}*"), path)
@@ -208,6 +281,8 @@ mod tests {
         variables: Vec<(&'static str, &'static str)>,
         registry: Vec<(&'static str, &'static str)>,
         files: Vec<&'static str>,
+        verbs: Vec<&'static str>,
+        opener: Option<&'static str>,
     }
 
     impl Lookup for Computer {
@@ -227,6 +302,14 @@ mod tests {
         fn send_to(&self, _part: &str) -> Option<String> {
             None
         }
+
+        fn verbs(&self) -> Vec<String> {
+            self.verbs.iter().map(|command| command.to_string()).collect()
+        }
+
+        fn opener(&self, _extension: &str) -> Option<String> {
+            self.opener.map(str::to_string)
+        }
     }
 
     #[test]
@@ -235,6 +318,7 @@ mod tests {
             variables: vec![("ProgramFiles", r"C:\Program Files")],
             registry: vec![(r"SOFTWARE\7-Zip|Path64", r"D:\Tools\7-Zip\")],
             files: vec![r"D:\Tools\7-Zip\7zG.exe", r"C:\Program Files\7-Zip\7zG.exe"],
+            ..Computer::default()
         };
         let found = find(Program::SevenZip, None, &computer);
         assert_eq!(found.path.as_deref(), Some(r"D:\Tools\7-Zip\7zG.exe"));
@@ -243,6 +327,27 @@ mod tests {
         let found = find(Program::SevenZip, None, &computer);
         assert_eq!(found.path.as_deref(), Some(r"C:\Program Files\7-Zip\7zG.exe"));
         assert_eq!(found.tried[0], r"SOFTWARE\7-Zip\Path64 → D:\Tools\7-Zip\7zG.exe");
+    }
+
+    #[test]
+    fn vim_is_found_by_any_of_its_registrations() {
+        const FILE: &str = r"E:\my vim\gvim.exe";
+        let library =
+            r"SOFTWARE\Classes\CLSID\{51EEE242-AD87-11d3-9C1E-0090278BBD99}\InProcServer32|";
+        let application = r"SOFTWARE\Classes\Applications\gvim.exe\shell\edit\command|";
+        let blank = || Computer { files: vec![FILE], ..Computer::default() };
+        let computers = [
+            Computer { registry: vec![(library, r"E:\my vim\gvimext.dll")], ..blank() },
+            Computer { registry: vec![(library, r"E:\my vim\a\b\gvimext.dll")], ..blank() },
+            Computer { registry: vec![(application, r#""E:\my vim\gvim.exe" "%1""#)], ..blank() },
+            Computer { verbs: vec!["x.exe", r#"E:\my vim\gvim.exe "%1""#], ..blank() },
+            Computer { opener: Some(FILE), ..blank() },
+        ];
+        for computer in computers {
+            assert_eq!(find(Program::Vim, None, &computer).path.as_deref(), Some(FILE));
+        }
+        let other = Computer { opener: Some(r"C:\notepad.exe"), ..blank() };
+        assert_eq!(find(Program::Vim, None, &other).path, None);
     }
 
     #[test]

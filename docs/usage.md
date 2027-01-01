@@ -87,7 +87,7 @@ If the phone is disconnected or locked, its tabs wait for it to return.
 
 ## Right-click menus
 
-There are separate menus for files, for folders (in the list or tree), and for the empty space in a folder.  Items that do not apply, or whose program is not installed, are left out.
+There are separate menus for files, for folders (in the list or tree), and for the empty space in a folder.  When a folder is full, right-click to the right of a name to reach the last of these, unless that file is selected.  Escape selects nothing.  Items that do not apply, or whose program is not installed, are left out.
 
 - **Open with \<program\>** uses the program that normally opens that type of file.  The **Open with** submenu lists others.
 - **7-Zip** offers extracting if every selected file is an archive, and adding to a new archive in any case.
@@ -100,6 +100,8 @@ There are separate menus for files, for folders (in the list or tree), and for t
 ## Settings
 
 "Edit settings" in the Tools menu opens [`aptus.toml`](files.md#aptustoml), creating it if needed.  There you can choose what each right-click menu contains and in what order, give the location of programs that Aptus did not find, and add commands of your own.  Changes apply when you return to Aptus.
+
+Aptus is silent unless `questions = true` is set under `[sounds]`.
 
 ## Folders that cannot be opened
 
@@ -116,7 +118,6 @@ Folders on local disks update almost at once.  Network drives, and drives that c
 | Ctrl+T | New tab |
 | Ctrl+W | Close tab |
 | Ctrl+Shift+W or Ctrl+Shift+T | Undo close tab |
-| Ctrl+L | Lock or unlock tab |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next or previous tab |
 | Alt+Left or Backspace | Back |
 | Alt+Right | Forward |
@@ -126,7 +127,7 @@ Folders on local disks update almost at once.  Network drives, and drives that c
 | F8 | Split the tab, or keep only the active side |
 | F9 | Show or hide the directory tree |
 | Ctrl+D | Add the current folder to Favourites, or remove it |
-| Alt+D or Ctrl+E | Edit address |
+| Ctrl+L, Alt+D or Ctrl+E | Edit address |
 | Ctrl+F | Filter this folder |
 | Tab, in the address box | Complete the name being typed |
 | Enter | Open |
@@ -139,6 +140,7 @@ Folders on local disks update almost at once.  Network drives, and drives that c
 | Ctrl+Shift+N | New folder |
 | Ctrl+N | New text file |
 | Ctrl+A | Select all |
+| Escape | Select nothing |
 | Ctrl+Shift+C | Copy as path |
 | Ctrl+H | Show hidden files |
 | Alt+Enter | Properties |
