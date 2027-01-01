@@ -6,6 +6,8 @@ Aptus keeps its files next to `aptus.exe` and nowhere else.  It does not use the
 
 Your settings.  The file is optional.  Aptus creates it when you first change something in the Options window, or choose "Edit as text" there.  The new file lists every setting, commented out.  Aptus reads the file again when you return to its window after saving.
 
+On Linux there is no Options window yet.  "Edit settings" in the Tools menu opens the file, and creates it with every setting explained if there is none.
+
 The Options window only changes the settings that you change there.  Your comments and the rest of the file stay as they are, and the previous version is kept as `aptus.toml.backup`.  Dark mode, condensed text and hidden files are also in that window, but belong to `aptus-state.toml`.
 
 | Section | Contents |

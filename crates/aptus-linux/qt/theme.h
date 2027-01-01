@@ -21,6 +21,9 @@ const Colours &colours();
 /// name.  They are kept, because looking for them is slow.
 QIcon icon(const QString &name);
 
+/// The icon of a program, by name or by path.  It is empty if there is none.
+QIcon program_icon(const QString &name);
+
 /// Chooses the theme that icons come from, if Qt has not found a useful one.
 void choose_icon_theme();
 

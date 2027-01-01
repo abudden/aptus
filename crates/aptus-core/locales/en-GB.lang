@@ -248,6 +248,9 @@ archive.test = Test archive
 archive.add = Add to archive…
 archive.add-to = Add to “{name}”
 
+# A box to tick below the list of programs for opening a file.
+button.open = Open
+program.always = Always use this program for files of this type
 program.vim = Vim
 program.nodus-draw = Nodus Draw (application)
 program.seven-zip = 7-Zip
@@ -282,6 +285,10 @@ new.shortcut-to = {name} - Shortcut
 
 about.text = Aptus Explorer {version}|A simple but fast file explorer.|Licensed under the GNU General Public License, version 3.|Includes the Atkinson Hyperlegible font, copyright 2020 Braille Institute of America, Inc., under the SIL Open Font License.
 
+# Adding Aptus to the desktop's menu, which only Linux needs.
+entry.comment = Browse files and folders
+entry.added = Aptus Explorer is now in the menu of your desktop.
+entry.failed = Aptus Explorer could not be added to the menu: {reason}
 linux.command.open-in-explorer = Open in file manager
 linux.command.create-shortcut = Create link
 linux.command.edit-settings = Edit settings

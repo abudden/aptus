@@ -187,6 +187,32 @@ rust::String time_text(std::int64_t seconds) {
                    time.time().toString("HH:mm"));
 }
 
+rust::Vec<rust::String> mime_types(rust::Str path, bool looks_inside) {
+    const QMimeDatabase database;
+    QMimeType type;
+    if (looks_inside) {
+        type = database.mimeTypeForFile(to_qt(path));
+    } else {
+        const QList<QMimeType> types = database.mimeTypesForFileName(to_qt(path));
+        if (!types.isEmpty()) {
+            type = types.first();
+        }
+    }
+    rust::Vec<rust::String> result;
+    if (!type.isValid()) {
+        return result;
+    }
+    // Programs may know the type by an older name, or only know the type that
+    // it is a special case of.
+    for (const QString &name : QStringList(type.name()) + type.aliases() + type.allAncestors()) {
+        // Everything is a special case of this.
+        if (name != "application/octet-stream") {
+            result.push_back(to_rust(name));
+        }
+    }
+    return result;
+}
+
 rust::String type_name(rust::Str name) {
     const QMimeType type =
         QMimeDatabase().mimeTypeForFile(to_qt(name), QMimeDatabase::MatchExtension);

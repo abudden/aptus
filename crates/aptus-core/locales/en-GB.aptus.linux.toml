@@ -1,0 +1,43 @@
+## Settings for Aptus Explorer.
+##
+## Lines starting with "##" are explanations.  To change a setting, remove the
+## "# " from the start of its line and of the [heading] above it.  Aptus notices
+## the changes when you return to its window.  "Check external commands" in the
+## Tools menu lists any mistakes.
+
+## Where to find programs that Aptus does not find by itself, or which to use
+## instead of the one that it found.  A name without a folder is looked for in
+## the usual places.
+# [programs]
+# vim = "/opt/vim/bin/gvim"
+# nodus-draw = "~/Programs/Nodus-Draw-1.0.0-linux-x86_64.AppImage"
+# beyond-compare = "bcompare"
+# terminal = "xfce4-terminal"
+# hg-workbench = "~/tortoisehg/thg"
+
+## What the right-click menus contain, in order.  "-" is a dividing line.
+## Items that do not apply, or whose program is missing, are left out.  These
+## are the usual contents.  If a later version of Aptus has new items, it adds
+## them to your lists too, unless "version" says that you have seen them.
+# [menus]
+# version = <version>
+# file = <file>
+# folder = <folder>
+# background = <background>
+
+## What runs the commands typed in the address box, in a terminal.  {command} is
+## the text typed.  The usual one is your own shell.
+# [shell]
+# program = "/bin/bash"
+# arguments = ["-c", "{command}; read"]
+
+## Commands of your own.  To see this one, add "count-lines" to a menu above.
+## In the arguments, {path} is the selected file, {folder} is the current
+## folder, and "{paths}" on its own gives every selected file.  With {path}, the
+## program is started once for each file.  The "files" line is optional, and
+## shows the command only for files with names like these.
+# [commands.count-lines]
+# name = "Count lines"
+# program = "~/bin/count"
+# arguments = ["--all", "{paths}"]
+# files = ["*.txt", "Report*.csv"]

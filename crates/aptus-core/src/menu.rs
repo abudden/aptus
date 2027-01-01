@@ -278,6 +278,15 @@ pub fn item_name(id: &str, settings: &Settings, translations: &Translations) -> 
     translations.get(text).to_string()
 }
 
+/// Whether a system has an item of a right-click menu.
+pub fn exists_on(item: &str, system: System) -> bool {
+    match item {
+        // Linux has programs of its own for archives, under "Open with".
+        "7-zip" | "view" | "group-by" => system == System::Windows,
+        _ => Command::from_id(item).is_none_or(|command| command.exists_on(system)),
+    }
+}
+
 pub fn is_known_item(item: &str) -> bool {
     (item == ITEM_LINE) || SUBMENUS.contains(&item) || Command::from_id(item).is_some()
 }

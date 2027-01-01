@@ -1107,7 +1107,7 @@ impl App {
             let text = match std::fs::read_to_string(&file) {
                 Ok(text) => Ok(text),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    Ok(Settings::example().replace('\n', "\r\n"))
+                    Ok(Settings::example(aptus_core::system::System::Windows).replace('\n', "\r\n"))
                 }
                 Err(error) => Err(error.to_string()),
             };

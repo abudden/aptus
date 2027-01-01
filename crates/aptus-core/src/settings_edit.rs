@@ -208,6 +208,7 @@ pub fn name_new_commands(before: &Settings, after: &mut Settings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::system::System;
 
     fn read(text: &str) -> Settings {
         let (settings, problems) = Settings::from_text(text);
@@ -242,7 +243,10 @@ mod tests {
         let text = "# Mine\n[sounds]\nquestions  =  true # loud\n";
         assert_eq!(change(text, |_| {}), text);
         assert_eq!(change("", |_| {}), "");
-        assert_eq!(change(&Settings::example(), |_| {}), Settings::example());
+        assert_eq!(
+            change(&Settings::example(System::Windows), |_| {}),
+            Settings::example(System::Windows)
+        );
     }
 
     #[test]
@@ -272,7 +276,7 @@ mod tests {
 
     #[test]
     fn additions_to_the_example_follow_its_comments() {
-        let result = change(&Settings::example(), |settings| {
+        let result = change(&Settings::example(System::Windows), |settings| {
             settings.sounds.questions = true;
             settings.icons.overlays = false;
             add_command(settings);
@@ -281,11 +285,11 @@ mod tests {
         let added = result.find("\n[sounds]").unwrap();
         assert!(added > result.find("# [commands.count-lines]").unwrap());
         // No comment is lost or repeated.
-        let example = Settings::example();
+        let example = Settings::example(System::Windows);
         for line in example.lines().filter(|line| line.len() > 20) {
             assert_eq!(result.matches(line).count(), example.matches(line).count(), "{line}");
         }
-        let only_command = change(&Settings::example(), add_command);
+        let only_command = change(&Settings::example(System::Windows), add_command);
         assert!(only_command.starts_with("## Settings for Aptus Explorer."));
     }
 

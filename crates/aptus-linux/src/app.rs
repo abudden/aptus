@@ -18,7 +18,6 @@ use aptus_core::location::Location;
 use aptus_core::menu::{self, Action, MenuItem};
 use aptus_core::operation::Effect;
 use aptus_core::session::{Memory, Session, Step, Tab};
-use aptus_core::settings::Settings;
 use aptus_core::state::{Layout, State, WindowPlacement};
 use aptus_core::system::System;
 use aptus_core::tree::{self, NodeState, TreeRow};
@@ -36,7 +35,9 @@ use crate::address::{self, Found};
 use crate::bridge::{ffi, ListData};
 use crate::files;
 use crate::io::{self, Drive, Io, Job, Reply};
+use crate::launch;
 use crate::operations::{Finished, Operations, PROGRESS_INTERVAL};
+use crate::programs::Programs;
 use crate::watch::{Changed, Watcher};
 
 /// How long to collect changes before reading the folders again.
@@ -109,6 +110,16 @@ pub enum Event {
         is_for_all: bool,
     },
     CancelOperation(i32),
+    /// Another program could not be started.
+    CannotStart {
+        program: String,
+        reason: String,
+    },
+    /// A program was chosen to open a file with.
+    ProgramChosen {
+        index: usize,
+        is_always: bool,
+    },
     ClipboardChanged,
     /// A new name was typed for a file.
     NameEntered {
@@ -228,6 +239,19 @@ pub fn say_with(text: Text, values: &[(&str, &str)]) -> String {
     TRANSLATIONS.with(|translations| translations.format(text, values))
 }
 
+/// The names of the items in a menu, one to a line, for the self-test.
+pub fn menu_text(items: &[MenuItem]) -> String {
+    let name = |item: &MenuItem| match item {
+        MenuItem::Command(command) => {
+            TRANSLATIONS.with(|translations| translations.command(*command).to_string())
+        }
+        MenuItem::Named(name, _) => name.clone(),
+        MenuItem::Separator => "-".to_string(),
+        MenuItem::Submenu(text, items) => format!("{}\n{}", say(*text), menu_text(items)),
+    };
+    items.iter().map(|item| name(item) + "\n").collect()
+}
+
 // ----- Answers that the window needs at once -----
 
 pub fn menu_titles() -> Vec<String> {
@@ -309,6 +333,7 @@ pub struct App {
     /// The folder in the list whose menu is open.  It is also selected.
     menu_item: Option<Location>,
     pub operations: Operations,
+    pub programs: Programs,
     /// The window has been closed, but files are still being changed.
     is_closed: bool,
     /// The tab whose title is being edited.
@@ -372,6 +397,7 @@ pub fn create(options: Options) {
         menu_folder: None,
         menu_item: None,
         operations: Operations::default(),
+        programs: Programs::new(&options.own_folder),
         is_closed: false,
         edited_tab: None,
         has_started: false,
@@ -382,6 +408,7 @@ pub fn create(options: Options) {
     }
     app.read(&Location::ThisPc);
     app.show();
+    app.check_programs();
     ffi::focus_list();
     APP.set(Some(app));
 }
@@ -402,7 +429,10 @@ impl App {
                 let _ = connection.write_all(b"1");
             }
             Event::Timer => self.time_has_passed(),
-            Event::Activated => self.check_all(),
+            Event::Activated => {
+                self.check_all();
+                self.check_programs();
+            }
             Event::Closing => {
                 self.is_closed = true;
                 self.stop_if_closed();
@@ -411,6 +441,8 @@ impl App {
             Event::Answered { number, button, is_for_all } => {
                 self.question_answered(number, button, is_for_all);
             }
+            Event::CannotStart { program, reason } => self.tell_cannot_run(&program, &reason),
+            Event::ProgramChosen { index, is_always } => self.program_chosen(index, is_always),
             Event::CancelOperation(number) => self.cancel_operation(number),
             Event::ClipboardChanged => self.clipboard_changed(),
             Event::NameEntered { name, has_left } => self.name_entered(&name, has_left),
@@ -616,6 +648,7 @@ impl App {
             }
             Reply::Looked { typed, found } => self.address_was_looked_up(&typed, found),
             Reply::Completing { typed, entries } => self.address_was_completed(&typed, &entries),
+            Reply::Programs(news) => self.programs_were_found(*news),
             Reply::Saved(Ok(())) => {}
             Reply::Saved(Err(error)) => {
                 let reason = error.to_string();
@@ -1101,10 +1134,7 @@ impl App {
 
     /// Opens a file, or shows a folder in the usual file manager.
     fn open_document(&mut self, location: &Location) {
-        if let Err(error) = crate::launch::open(location) {
-            let values = [("name", "xdg-open"), ("reason", &error.to_string())];
-            self.tell(say_with(Text::StatusCannotRun, &values));
-        }
+        self.launch(launch::usual(location.as_path().unwrap_or("/")));
     }
 
     // ----- What the user does with each part of the window -----
@@ -1212,7 +1242,11 @@ impl App {
         let names = bookmarks::menu_names(&places).into_iter();
         let favourites: Vec<(String, Location)> =
             names.zip(self.bookmarks.favourites.iter().cloned()).collect();
-        let bar = menu::menu_bar(&|_| false, &favourites, System::Linux);
+        let bar = menu::menu_bar(
+            &|program| self.programs.is_available(program),
+            &favourites,
+            System::Linux,
+        );
         let Some((_, items)) = bar.into_iter().nth(index) else {
             return Vec::new();
         };
@@ -1239,27 +1273,47 @@ impl App {
     }
 
     /// The menu for whatever was clicked.
-    fn context_menu(&self) -> Vec<MenuItem> {
+    fn context_menu(&mut self) -> Vec<MenuItem> {
+        let (menu, usual_icon) = self.menu_and_icon();
+        self.programs.usual_icon = usual_icon;
+        menu
+    }
+
+    /// The same, for the self-test.
+    pub fn menu_for_selection(&self) -> Vec<MenuItem> {
+        self.menu_and_icon().0
+    }
+
+    /// The menu, and the icon of the program that the "Open" item uses.
+    fn menu_and_icon(&self) -> (Vec<MenuItem>, String) {
         let items: Vec<(Location, bool)> = self
             .selection()
             .into_iter()
             .map(|(location, entry)| (location, entry.is_folder))
             .collect();
-        let translations = Translations::uk_english(System::Linux);
-        let context = menu::Context {
-            translations: &translations,
-            settings: &Settings::default(),
-            items: &items,
-            handlers: &[],
-            usual_handler: None,
-            nodus_is_usual: false,
-            nodus_handler: None,
-            left: None,
-            is_available: &|_| false,
-            is_on_phone: false,
-            system: System::Linux,
-        };
-        context.menu()
+        let is_files = items.iter().all(|(_, is_folder)| !is_folder);
+        let paths = if is_files { self.selected_paths() } else { Vec::new() };
+        let openers = self.programs.openers(&paths);
+        let usual = openers.handlers.first().filter(|_| openers.usual.is_some());
+        let usual_icon = usual.map(|usual| self.programs.icon_of(&usual.id));
+        let menu = TRANSLATIONS.with(|translations| {
+            let context = menu::Context {
+                translations,
+                settings: &self.programs.settings,
+                items: &items,
+                handlers: &openers.handlers,
+                usual_handler: openers.usual.as_deref(),
+                nodus_is_usual: openers.nodus_is_usual,
+                // Here a web application is found like any other program.
+                nodus_handler: None,
+                left: self.programs.left.as_ref(),
+                is_available: &|program| self.programs.is_available(program),
+                is_on_phone: false,
+                system: System::Linux,
+            };
+            context.menu()
+        });
+        (menu, usual_icon.unwrap_or_default())
     }
 
     /// Writes out a menu for the window, with what each item does.
@@ -1280,6 +1334,7 @@ impl App {
             text,
             shortcut: String::new(),
             icon: String::new(),
+            is_program: false,
             number: -1,
             is_enabled: true,
             has_tick: false,
@@ -1311,8 +1366,18 @@ impl App {
                     look.has_tick = tick.is_some();
                     look.is_ticked = tick.unwrap_or_default();
                     look.shortcut = command.shortcuts().first().unwrap_or(&"").to_string();
+                    look.icon = match command {
+                        // The bar has the same item for anything selected.
+                        Command::Open => self.programs.usual_icon.clone(),
+                        _ => self.programs.icon_for(*command),
+                    };
+                    look.is_program = true;
                 }
                 Action::Go(place) => look.icon = self.icon_of(place),
+                Action::OpenWith(id) => {
+                    look.icon = self.programs.icon_of(id);
+                    look.is_program = true;
+                }
                 _ => {}
             }
             actions.push(action);
@@ -1324,14 +1389,17 @@ impl App {
         match action {
             Action::Command(command) => self.run(command),
             Action::Go(place) => self.navigate(place),
-            Action::Archive(_) | Action::OpenWith(_) | Action::Custom(_) => {}
+            Action::OpenWith(id) => self.open_selection_with(&id),
+            Action::Custom(id) => self.run_custom(&id),
+            // Linux has programs of its own for archives.
+            Action::Archive(_) => {}
         }
     }
 
     // ----- Commands -----
 
     /// The folder whose menu is open, or the one being viewed.
-    fn chosen_folder(&self) -> Location {
+    pub fn chosen_folder(&self) -> Location {
         let chosen = self.menu_folder.as_ref().or(self.menu_item.as_ref());
         chosen.cloned().unwrap_or_else(|| self.location())
     }
@@ -1379,7 +1447,7 @@ impl App {
                 !self.selection().is_empty()
             }
             Command::Rename => self.selection().len() == 1,
-            _ => is_written(command),
+            _ => true,
         };
         let tick = match command {
             Command::ShowTree => Some(tab.tree_visible),
@@ -1523,6 +1591,9 @@ impl App {
             Command::DeletePermanently => self.delete_selection(true),
             Command::Rename => self.start_renaming(),
             Command::Properties => self.show_properties(),
+            Command::ChooseProgram => self.choose_program(),
+            Command::EditSettings => self.edit_settings(),
+            Command::CheckPrograms => self.report_programs(),
             Command::ShowShortcuts => {
                 ffi::show_report(0, &self.command_text(command), &self.shortcuts_report());
             }
@@ -1530,6 +1601,7 @@ impl App {
                 let text = say_with(Text::AboutText, &[("version", env!("APTUS_VERSION"))]);
                 ffi::show_report(0, &self.command_text(command), &text.replace('|', "\n\n"));
             }
+            command if command.program().is_some() => self.run_program(command),
             _ => {}
         }
     }
@@ -1601,9 +1673,9 @@ impl App {
                 self.show_address();
                 self.open_document(&place);
             }
-            Found::Command => {
+            Found::Command(command) => {
                 self.show_address();
-                self.tell(say(Text::StatusNoMatches));
+                self.run_typed(&command);
             }
         }
     }
@@ -1639,12 +1711,6 @@ impl App {
             }
         }
     }
-}
-
-/// Whether a command has been written yet for Linux.
-fn is_written(command: Command) -> bool {
-    use Command::*;
-    !matches!(command, EditSettings | CheckPrograms)
 }
 
 fn drive_name(drive: &Drive) -> String {
