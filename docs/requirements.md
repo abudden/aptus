@@ -61,6 +61,7 @@ Aptus Explorer is intended to be a fast but powerful file explorer.
     - Open (with the associated app) - if possible and not detrimental to speed, make this "Open with <Name of App>"
     - Open With... (and sub-menu showing common options)
     - Edit with Vim
+    - Open with Nodus Draw, for the files that it supports, unless it is the associated app (installed either as an application or by a web browser)
     - 7-Zip (and the normal 7-Zip submenu)
     - Copy as path
     - Cut (Ctrl-X)

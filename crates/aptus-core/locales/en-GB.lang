@@ -126,6 +126,7 @@ menu.seven-zip = 7-Zip
 
 command.choose-program = Choose another program…
 command.edit-with-vim = Edit with Vim
+command.open-with-nodus-draw = Open with Nodus Draw
 command.select-left = Select left side to compare
 command.compare-to-left = Compare to left side
 command.compare-selected = Compare
@@ -208,6 +209,7 @@ archive.add = Add to archive…
 archive.add-to = Add to “{name}”
 
 program.vim = Vim
+program.nodus-draw = Nodus Draw (application)
 program.seven-zip = 7-Zip
 program.beyond-compare = Beyond Compare
 program.cmder = Cmder

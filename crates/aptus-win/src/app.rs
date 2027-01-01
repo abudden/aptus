@@ -1432,6 +1432,7 @@ impl App {
                 }
             }
             Command::EditWithVim
+            | Command::OpenWithNodusDraw
             | Command::SelectLeft
             | Command::CompareToLeft
             | Command::CompareSelected

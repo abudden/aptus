@@ -11,7 +11,7 @@ The Options window only changes the settings that you change there.  Your commen
 | Section | Contents |
 | --- | --- |
 | `[programs]` | Paths of programs that Aptus does not find by itself.  Names such as `%LOCALAPPDATA%` can be used.  A path given here is the only place Aptus looks for that program |
-| `[menus]` | The items of the `file`, `folder` and `background` menus, in order, with `"-"` for a dividing line |
+| `[menus]` | The items of the `file`, `folder` and `background` menus, in order, with `"-"` for a dividing line.  `version` is the version of the usual items that they were made from: Aptus adds any newer items to older lists, and the Options window updates it |
 | `[shell]` | The `program` that runs commands typed in the address box, and its `arguments`, in which `{command}` stands for the command |
 | `[icons]` | `overlays = false` turns off the pictures that programs such as TortoiseHg put over icons |
 | `[sounds]` | `questions = true` makes a sound with each question, such as before deleting for good |

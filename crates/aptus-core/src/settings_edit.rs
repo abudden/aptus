@@ -1,7 +1,7 @@
 //! Changing `aptus.toml` from the Options window, without disturbing what the
 //! user wrote there.
 
-use crate::menu::{MenuKind, ITEM_LINE};
+use crate::menu::{MenuKind, ITEM_LINE, MENUS_VERSION};
 use crate::settings::{CustomCommand, Settings};
 use toml_edit::{value, Array, DocumentMut, Item, Table, TableLike};
 
@@ -24,11 +24,17 @@ pub fn edited(text: &str, before: &Settings, after: &Settings) -> Result<String,
             set(&mut document, "programs", id, new.map(value))?;
         }
     }
-    for kind in MenuKind::ALL {
-        let (old, new) = (before.chosen_items(*kind), after.chosen_items(*kind));
-        if old != new {
-            set(&mut document, "menus", kind.id(), new.map(|items| value(menu_list(items))))?;
-        }
+    let is_changed = |kind: &&MenuKind| before.chosen_items(**kind) != after.chosen_items(**kind);
+    let has_changes = MenuKind::ALL.iter().any(|kind| is_changed(&kind));
+    // Once the file says that its menus are up to date, Aptus no longer adds
+    // new items to them, so write down those that it has added to any menu.
+    let is_updating = has_changes && before.has_old_menus();
+    for kind in MenuKind::ALL.iter().filter(|kind| is_updating || is_changed(kind)) {
+        let new = after.chosen_items(*kind);
+        set(&mut document, "menus", kind.id(), new.map(|items| value(menu_list(items))))?;
+    }
+    if is_updating {
+        set(&mut document, "menus", "version", Some(value(i64::from(MENUS_VERSION))))?;
     }
     if before.shell != after.shell {
         let (program, arguments) = after.shell.chosen();
@@ -215,6 +221,8 @@ mod tests {
         let mut after = before.clone();
         make(&mut after);
         let result = edited(text, &before, &after).unwrap();
+        // The version is only in the file.
+        after.menus.version = read(&result).menus.version;
         assert_eq!(read(&result), after, "{result}");
         result
     }
@@ -301,6 +309,25 @@ mod tests {
     fn a_damaged_file_is_left_alone() {
         let settings = Settings::default();
         assert!(edited("[sounds", &settings, &settings).is_err());
+    }
+
+    #[test]
+    fn a_new_item_that_is_removed_stays_away() {
+        let new = "open-with-nodus-draw".to_string();
+        let old = "[menus]\nfile = [\"open\"]\nfolder = [\"open\"]\n";
+        // Changing one menu must not lose the new item of another.
+        let text = change(old, |settings| {
+            settings.set_menu_items(MenuKind::Folder, vec!["cut".to_string()]);
+        });
+        assert!(text.contains("version = 2"), "{text}");
+        assert!(read(&text).menu_items(MenuKind::File).contains(&new));
+        let text = change(old, |settings| {
+            settings.set_menu_items(MenuKind::File, vec!["open".to_string()]);
+        });
+        assert_eq!(read(&text).menu_items(MenuKind::File), ["open"]);
+        // Other changes leave the menus as they are.
+        let text = change(old, |settings| settings.sounds.questions = true);
+        assert!(!text.contains("version"), "{text}");
     }
 
     #[test]

@@ -11,6 +11,7 @@
 ## Where to find programs that Aptus does not find by itself.
 # [programs]
 # vim = 'C:\Program Files\Vim\vim91\gvim.exe'
+# nodus-draw = '%LOCALAPPDATA%\Programs\Nodus Draw\nodus.exe'
 # 7-zip = 'C:\Program Files\7-Zip\7zG.exe'
 # beyond-compare = 'C:\Program Files\Beyond Compare 5\BCompare.exe'
 # cmder = 'C:\Cmder\Cmder.exe'
@@ -21,8 +22,10 @@
 
 ## What the right-click menus contain, in order.  "-" is a dividing line.
 ## Items that do not apply, or whose program is missing, are left out.  These
-## are the usual contents.
+## are the usual contents.  If a later version of Aptus has new items, it adds
+## them to your lists too, unless "version" says that you have seen them.
 # [menus]
+# version = <version>
 # file = <file>
 # folder = <folder>
 # background = <background>

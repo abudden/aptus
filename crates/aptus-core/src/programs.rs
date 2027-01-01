@@ -96,6 +96,22 @@ define_programs! {
         Path(r"%ProgramFiles(x86)%\Vim\vim82\gvim.exe"),
         Search("gvim.exe"),
     ];
+    // Only the desktop application.  The web application has no fixed place, and
+    // is started through Windows instead.
+    NodusDraw => "nodus-draw", ProgramNodusDraw, [
+        // Where its installer records the folder.  Its maker, electron-builder,
+        // derives this number from the identifier of the application.
+        Registry {
+            key: r"SOFTWARE\5bfdd82f-1c7a-5d7c-911a-8061341af079",
+            value: "InstallLocation",
+            suffix: r"\nodus.exe",
+        },
+        // The type of file that its installer registers.
+        Command { key: r"SOFTWARE\Classes\Drawing\shell\open\command", name: "nodus.exe" },
+        Path(r"%LOCALAPPDATA%\Programs\Nodus Draw\nodus.exe"),
+        Path(r"%ProgramFiles%\Nodus Draw\nodus.exe"),
+        Search("nodus.exe"),
+    ];
     SevenZip => "7-zip", ProgramSevenZip, [
         Registry { key: r"SOFTWARE\7-Zip", value: "Path64", suffix: r"\7zG.exe" },
         Registry { key: r"SOFTWARE\7-Zip", value: "Path", suffix: r"\7zG.exe" },

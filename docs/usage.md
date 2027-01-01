@@ -92,6 +92,7 @@ If the phone is disconnected or locked, its tabs wait for it to return.
 There are separate menus for files, for folders (in the list or tree), and for the empty space in a folder.  When a folder is full, right-click to the right of a name to reach the last of these, unless that file is selected.  Escape selects nothing.  Items that do not apply, or whose program is not installed, are left out.  Items that start a program have its icon, including those you add.
 
 - **Open with \<program\>** uses the program that normally opens that type of file.  The **Open with** submenu lists others.
+- **Open with Nodus Draw** is for the files that Nodus Draw supports, unless it is already the program that normally opens them.  If it was installed by a web browser rather than as an application, this is only for the types of files that the browser has registered with Windows.
 - **7-Zip** offers extracting if every selected file is an archive, and adding to a new archive in any case.
 - **Select left side to compare** remembers a file or folder.  Then use **Compare to …** on another, in any tab, to open both in Beyond Compare.  With two items selected, **Compare** does so directly.
 - **Cmder, Cygwin shell, Terminal** and **PowerShell here**, and **Hg Workbench**, start in the folder you clicked, or in the current folder if you clicked empty space.  They are also in the Tools menu.

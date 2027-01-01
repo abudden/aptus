@@ -4,6 +4,7 @@ use crate::archive::{self, ArchiveAction};
 use crate::command::Command;
 use crate::i18n::{Text, Translations};
 use crate::location::Location;
+use crate::nodus_draw;
 use crate::programs::Program;
 use crate::settings::Settings;
 
@@ -174,7 +175,7 @@ impl MenuKind {
     pub fn usual_items(self) -> &'static [&'static str] {
         match self {
             MenuKind::File => &[
-                "open", "open-with", "edit-with-vim", "-",
+                "open", "open-with", "edit-with-vim", "open-with-nodus-draw", "-",
                 "7-zip", "select-left", "compare-to-left", "compare-selected", "-",
                 "cut", "copy", "paste", "copy-as-path", "-",
                 "delete", "delete-permanently", "rename", "-",
@@ -203,6 +204,27 @@ impl MenuKind {
         }
     }
 }
+
+/// An item that was added to the usual ones after the first version.
+pub struct Newcomer {
+    /// The version of the menus that has it.
+    pub version: u32,
+    pub kind: MenuKind,
+    pub item: &'static str,
+    /// The items to put it after: the first of these that the menu has.
+    pub after: &'static [&'static str],
+}
+
+/// Increase this when adding to `NEWCOMERS`.
+pub const MENUS_VERSION: u32 = 2;
+
+/// A menu that the user has arranged would otherwise never gain new items.
+pub const NEWCOMERS: &[Newcomer] = &[Newcomer {
+    version: 2,
+    kind: MenuKind::File,
+    item: "open-with-nodus-draw",
+    after: &["edit-with-vim", "open-with", "open"],
+}];
 
 /// The item that is a dividing line.
 pub const ITEM_LINE: &str = "-";
@@ -252,6 +274,10 @@ pub struct Context<'a> {
     pub handlers: &'a [Handler],
     /// The usual program for the selected file.
     pub usual_handler: Option<&'a str>,
+    /// Whether Nodus Draw is the usual program for every selected file.
+    pub nodus_is_usual: bool,
+    /// What Windows calls Nodus Draw, if it lists it for every selected file.
+    pub nodus_handler: Option<&'a str>,
     /// The file remembered for comparing.
     pub left: Option<&'a Location>,
     pub is_available: &'a dyn Fn(Program) -> bool,
@@ -291,6 +317,7 @@ impl Context<'_> {
             "group-by" => return Some(group_by()),
             "open-with" | "7-zip" if self.is_on_phone => return None,
             "open-with" => return self.open_with(),
+            "open-with-nodus-draw" => return self.nodus_draw(),
             "7-zip" => return self.seven_zip().filter(|_| !self.items.iter().any(is_drive)),
             _ => {}
         }
@@ -350,6 +377,27 @@ impl Context<'_> {
             command if HERE.contains(&command) => is_one_folder,
             _ => true,
         }
+    }
+
+    /// The item for Nodus Draw, unless opening the files uses it anyway.
+    ///
+    /// The desktop application is given any file that it supports.  The web
+    /// application can only be started by Windows, and only for the types that
+    /// the browser has registered.
+    fn nodus_draw(&self) -> Option<MenuItem> {
+        let is_supported = |(item, is_folder): &(Location, bool)| {
+            (!is_folder) && nodus_draw::opens(item.name().unwrap_or_default())
+        };
+        let are_supported = (!self.items.is_empty()) && self.items.iter().all(is_supported);
+        if self.is_on_phone || self.nodus_is_usual || (!are_supported) {
+            return None;
+        }
+        let command = Command::OpenWithNodusDraw;
+        if (self.is_available)(Program::NodusDraw) {
+            return Some(MenuItem::Command(command));
+        }
+        let text = self.translations.command(command).to_string();
+        self.nodus_handler.map(|id| MenuItem::Named(text, Action::OpenWith(id.to_string())))
     }
 
     fn open_with(&self) -> Option<MenuItem> {
@@ -430,6 +478,8 @@ mod tests {
         handlers: Vec<Handler>,
         missing: Vec<Program>,
         is_on_phone: bool,
+        nodus_is_usual: bool,
+        nodus_handler: Option<&'static str>,
     }
 
     /// Names ending in `\` are folders.
@@ -444,6 +494,8 @@ mod tests {
             handlers: vec![Handler { name: "Notepad".to_string(), id: "np".to_string() }],
             missing: vec![],
             is_on_phone: false,
+            nodus_is_usual: false,
+            nodus_handler: None,
         }
     }
 
@@ -467,6 +519,8 @@ mod tests {
                 items: &self.items,
                 handlers: &self.handlers,
                 usual_handler: (self.items.len() == 1).then_some("Notepad"),
+                nodus_is_usual: self.nodus_is_usual,
+                nodus_handler: self.nodus_handler,
                 left: self.left.as_ref(),
                 is_available: &|program| !self.missing.contains(&program),
                 is_on_phone: self.is_on_phone,
@@ -489,6 +543,40 @@ mod tests {
         assert!(example.has(archive), "{menu:?}");
         assert!(example.has("edit-with-vim") && example.has("select-left"));
         assert!((!example.has("compare-selected")) && (!example.has("cmder-here")));
+    }
+
+    #[test]
+    fn nodus_draw_as_an_application() {
+        const ITEM: &str = "open-with-nodus-draw";
+        let menu = selecting(&["plan.svg"]).menu();
+        let vim = menu.iter().position(|item| item == "edit-with-vim").unwrap();
+        assert_eq!(menu[vim + 1], ITEM);
+        assert!(selecting(&["plan.svg", "photo.JPG"]).has(ITEM));
+        for names in [&["a.txt"][..], &["a.svg", "a.txt"], &["a.svg", "b\\"], &["a.svg\\"], &[]] {
+            assert!(!selecting(names).has(ITEM), "{names:?}");
+        }
+        // "Open" already uses it.
+        assert!(!Example { nodus_is_usual: true, ..selecting(&["plan.svg"]) }.has(ITEM));
+        assert!(!Example { is_on_phone: true, ..selecting(&["plan.svg"]) }.has(ITEM));
+    }
+
+    #[test]
+    fn nodus_draw_as_a_web_application() {
+        const TEXT: &str = "Open with Nodus Draw";
+        let missing = || vec![Program::NodusDraw];
+        let example = Example { missing: missing(), ..selecting(&["plan.svg"]) };
+        assert!((!example.has(TEXT)) && (!example.has("open-with-nodus-draw")));
+        let example = Example { nodus_handler: Some("x"), ..example };
+        assert!(example.has(TEXT));
+        assert!(!Example { nodus_is_usual: true, ..example }.has(TEXT));
+    }
+
+    #[test]
+    fn newcomers_are_in_the_usual_menus() {
+        for newcomer in NEWCOMERS {
+            assert!(newcomer.kind.usual_items().contains(&newcomer.item));
+            assert!((2..=MENUS_VERSION).contains(&newcomer.version));
+        }
     }
 
     #[test]
