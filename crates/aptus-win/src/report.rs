@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app::{App, APP};
 use crate::theme;
-use crate::win::{pointer, send, wide, HANDLED};
+use crate::win::{app_icon, pointer, send, wide, HANDLED};
 
 const CLASS: windows::core::PCWSTR = w!("AptusReport");
 
@@ -29,6 +29,7 @@ unsafe fn create(app: &App, title: &str, text: &str) -> Result<()> {
         hInstance: instance.into(),
         lpszClassName: CLASS,
         hCursor: LoadCursorW(None, IDC_ARROW)?,
+        hIcon: app_icon(SM_CXICON),
         ..Default::default()
     };
     // This fails harmlessly if a report has been shown before.

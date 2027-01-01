@@ -42,6 +42,7 @@ mod overlays;
 mod phone_process;
 #[cfg(windows)]
 mod phones;
+mod pictures;
 #[cfg(windows)]
 mod popup;
 #[cfg(windows)]

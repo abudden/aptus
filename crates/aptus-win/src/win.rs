@@ -8,10 +8,12 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     DrawTextW, SelectObject, SetBkMode, SetTextColor, DRAW_TEXT_FORMAT, HDC, HFONT, TRANSPARENT,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, SendMessageW, WM_APP, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
+    GetSystemMetrics, LoadImageW, PostMessageW, SendMessageW, HICON, IMAGE_ICON, LR_SHARED,
+    SYSTEM_METRICS_INDEX, WM_APP, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
 };
 
 /// Converts text to the zero-terminated UTF-16 that Windows expects.
@@ -84,6 +86,23 @@ pub fn draw_text(
         SetTextColor(dc, colour);
         DrawTextW(dc, &mut buffer, &mut area, format);
         SelectObject(dc, previous);
+    }
+}
+
+/// Aptus' own icon, in the size that Windows wants for some purpose.
+pub fn app_icon(purpose: SYSTEM_METRICS_INDEX) -> HICON {
+    // The number given to the icon in `aptus.rc`.
+    const ICON: usize = 1;
+    // SAFETY: the icon is part of this program, and Windows shares it, so it is
+    // never freed.
+    unsafe {
+        let size = GetSystemMetrics(purpose);
+        let Ok(instance) = GetModuleHandleW(None) else {
+            return HICON::default();
+        };
+        let (instance, name) = (Some(instance.into()), PCWSTR(ICON as *const u16));
+        let icon = LoadImageW(instance, name, IMAGE_ICON, size, size, LR_SHARED);
+        icon.map_or(HICON::default(), |icon| HICON(icon.0))
     }
 }
 

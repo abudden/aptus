@@ -99,6 +99,7 @@ undo.delete = Undo delete
 new.folder = New folder
 new.text-file = New text file.txt
 
+toolbar.tip = {name} ({shortcut})
 confirm.title = Aptus Explorer
 confirm.delete-one = Permanently delete “{name}”?
 confirm.delete-many = Permanently delete these {count} items?

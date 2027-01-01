@@ -68,6 +68,9 @@ pub const DARK: Colours = Colours {
     pin: rgb(240, 100, 100),
 };
 
+/// The plus sign on commands that create something.
+pub const PLUS: COLORREF = rgb(16, 124, 16);
+
 /// The colours in use, with matching brushes.
 pub struct Theme {
     pub is_dark: bool,

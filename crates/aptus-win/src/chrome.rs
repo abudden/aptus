@@ -66,6 +66,8 @@ pub struct Chrome {
     areas: RefCell<Vec<(RECT, Hot)>>,
     hovered: Cell<Option<Hot>>,
     pressed: Cell<Option<Hot>>,
+    /// The window that names the button under the pointer.
+    pub tip: Cell<HWND>,
 }
 
 /// The main areas of the window.
@@ -163,12 +165,8 @@ impl App {
         let mut left = self.scale(6);
         self.toolbar_commands()
             .iter()
-            .map(|(command, has_label)| {
-                let width = if *has_label {
-                    self.text_width(&self.command_text(*command)) + self.scale(36)
-                } else {
-                    self.scale(28)
-                };
+            .map(|command| {
+                let width = self.scale(28);
                 let area = RECT {
                     left,
                     right: left + width,
@@ -351,7 +349,7 @@ impl App {
     }
 
     unsafe fn draw_toolbar(&self, dc: HDC) {
-        let (theme, fonts) = (self.theme(), self.fonts());
+        let theme = self.theme();
         FillRect(dc, &self.areas().toolbar, theme.panel);
         for (area, command) in self.toolbar_buttons() {
             let hot = Hot::Command(command);
@@ -379,13 +377,10 @@ impl App {
                     self.draw_lines(dc, &head, colour, thick);
                 }
                 _ => {
-                    FrameRect(dc, &area, theme.line);
-                    if let Some(icon) = self.command_icon(command) {
-                        self.draw_icon(dc, icon, area.left + self.scale(6), y);
+                    if let Some(picture) = self.command_picture(command) {
+                        let left = x - (TypeCache::icon_size() / 2);
+                        self.draw_picture(dc, picture, left, y, is_enabled);
                     }
-                    let text_area = RECT { left: area.left + self.scale(27), ..area };
-                    let text = self.command_text(command);
-                    draw_text(dc, &text, fonts.regular, colour, text_area, LINE);
                 }
             }
             self.add_hot(area, hot);
@@ -693,6 +688,9 @@ impl App {
     pub fn mouse_moved(&self, point: POINT) {
         let hot = self.hot_at(point);
         if self.chrome.hovered.replace(hot) != hot {
+            let areas = self.chrome.areas.borrow().clone();
+            let area = areas.iter().find(|(_, each)| Some(*each) == hot).map(|(area, _)| *area);
+            self.update_tip(hot, area.unwrap_or_default());
             self.repaint_chrome();
         }
         let mut track = TRACKMOUSEEVENT {

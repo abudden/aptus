@@ -334,6 +334,7 @@ impl App {
             hInstance: instance.into(),
             lpszClassName: WINDOW_CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hIcon: win::app_icon(SM_CXICON),
             ..Default::default()
         };
         RegisterClassW(&class);
@@ -353,6 +354,9 @@ impl App {
             None,
         )?;
         self.window.set(window);
+        let small_icon = win::app_icon(SM_CXSMICON);
+        send(window, WM_SETICON, ICON_SMALL as usize, small_icon.0 as isize);
+        self.create_tip();
         self.address.set(self.create_child(w!("EDIT"), ES_AUTOHSCROLL as u32)?);
         self.filter.set(self.create_child(w!("EDIT"), ES_AUTOHSCROLL as u32)?);
         // Show what the box is for while it is empty and not in use.
@@ -486,6 +490,7 @@ impl App {
             send(side.list.get(), WM_SETFONT, fonts.regular.0 as usize, 1);
             send(side.tree.control.get(), WM_SETFONT, fonts.regular.0 as usize, 1);
         }
+        self.set_tip_font();
         drop(old_fonts);
     }
 
@@ -633,6 +638,7 @@ impl App {
     fn apply_theme(&self) {
         let theme = self.theme();
         theme::apply_to_frame(self.window.get(), theme.is_dark);
+        theme::apply_to_control(self.chrome.tip.get(), theme.is_dark);
         let background = theme.colours.background.0 as isize;
         for side in &self.sides {
             for list in [side.list.get(), side.tree.control.get()] {
@@ -1184,27 +1190,9 @@ impl App {
         self.translations.command(command).to_string()
     }
 
-    /// The toolbar's buttons, and whether each shows its name.
-    pub fn toolbar_commands(&self) -> &'static [(Command, bool)] {
-        &[
-            (Command::Back, false),
-            (Command::Forward, false),
-            (Command::Up, false),
-            (Command::NewFolder, true),
-            (Command::NewTextFile, true),
-        ]
-    }
-
-    /// The icon shown beside a toolbar button's name.
-    pub fn command_icon(&self, command: Command) -> Option<i32> {
-        match command {
-            Command::NewFolder => Some(self.types.folder().icon),
-            Command::NewTextFile => {
-                let entry = Entry { name: "a.txt".to_string(), ..Entry::default() };
-                Some(self.types.get(&entry).icon)
-            }
-            _ => None,
-        }
+    /// The toolbar's buttons.
+    pub fn toolbar_commands(&self) -> &'static [Command] {
+        &[Command::Back, Command::Forward, Command::Up, Command::NewFolder, Command::NewTextFile]
     }
 
     /// Whether commands would apply to something on a phone.
@@ -1621,9 +1609,15 @@ unsafe extern "system" fn window_procedure(
         WM_ERASEBKGND => return LRESULT(1),
         WM_SETFOCUS => app.focus_list(),
         WM_SETCURSOR if app.set_cursor() => return LRESULT(1),
-        WM_MOUSEMOVE => app.mouse_moved(position_of(lparam)),
+        WM_MOUSEMOVE => {
+            app.mouse_moved(position_of(lparam));
+            app.tell_tip(message, wparam, lparam);
+        }
         WM_MOUSELEAVE => app.mouse_left(),
-        WM_LBUTTONDOWN => app.mouse_pressed(position_of(lparam)),
+        WM_LBUTTONDOWN => {
+            app.tell_tip(message, wparam, lparam);
+            app.mouse_pressed(position_of(lparam));
+        }
         WM_LBUTTONUP => app.mouse_released(position_of(lparam)),
         WM_LBUTTONDBLCLK => app.double_clicked(position_of(lparam)),
         WM_MBUTTONUP => app.middle_clicked(position_of(lparam)),

@@ -21,9 +21,9 @@ use windows::Win32::UI::Controls::{IImageList, HIMAGELIST};
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
     FOLDERID_Videos, SHCNRF_ShellLevel, SHChangeNotifyEntry, SHChangeNotifyRegister,
-    SHGetFileInfoW, SHGetImageList, SHGetKnownFolderPath, SHQueryRecycleBinW, KF_FLAG_DONT_VERIFY,
-    SHCNE_ASSOCCHANGED, SHFILEINFOW, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_TYPENAME,
-    SHGFI_USEFILEATTRIBUTES, SHIL_EXTRALARGE, SHQUERYRBINFO,
+    SHGetFileInfoW, SHGetImageList, SHGetKnownFolderPath, SHParseDisplayName, SHQueryRecycleBinW,
+    KF_FLAG_DONT_VERIFY, SHCNE_ASSOCCHANGED, SHFILEINFOW, SHGFI_PIDL, SHGFI_SMALLICON,
+    SHGFI_SYSICONINDEX, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHIL_EXTRALARGE, SHQUERYRBINFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
 
@@ -123,7 +123,8 @@ pub fn has_own_icon(entry: &Entry) -> bool {
 /// Reads the icon of one particular file.  This opens the file, and perhaps
 /// another that it points to, so it must run on a background thread.
 pub fn own_icon(path: &str) -> Option<i32> {
-    let name = wide(path);
+    let behind = crate::pictures::behind_alias(path);
+    let name = wide(behind.as_deref().unwrap_or(path));
     let mut info = SHFILEINFOW::default();
     // SAFETY: `name` and `info` are live, and the size matches the structure.
     let result = unsafe {
@@ -136,6 +137,28 @@ pub fn own_icon(path: &str) -> Option<i32> {
         )
     };
     (result != 0).then_some(info.iIcon)
+}
+
+/// The icon of a program from the Windows Store, given the name that Windows
+/// uses for it instead of a path.  Like `own_icon`, this may be slow.
+pub fn store_icon(id: &str) -> Option<i32> {
+    let name = wide(&format!(r"shell:AppsFolder\{id}"));
+    let mut info = SHFILEINFOW::default();
+    // SAFETY: the texts and structures are live, and the identifier list from
+    // Windows is freed once.
+    unsafe {
+        let mut list = std::ptr::null_mut();
+        SHParseDisplayName(pointer(&name), None, &mut list, 0, None).ok()?;
+        let result = SHGetFileInfoW(
+            PCWSTR(list as *const u16),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            Some(&mut info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_PIDL | SHGFI_SYSICONINDEX | SHGFI_SMALLICON,
+        );
+        CoTaskMemFree(Some(list as *const _));
+        (result != 0).then_some(info.iIcon)
+    }
 }
 
 /// The kinds of drive that Windows distinguishes.
