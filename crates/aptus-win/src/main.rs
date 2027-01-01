@@ -16,6 +16,8 @@ mod clipboard;
 #[cfg(windows)]
 mod drag;
 #[cfg(windows)]
+mod external;
+#[cfg(windows)]
 mod helper_client;
 #[cfg(windows)]
 mod helper_process;
@@ -34,9 +36,13 @@ mod operations;
 #[cfg(windows)]
 mod popup;
 #[cfg(windows)]
+mod report;
+#[cfg(windows)]
 mod self_test;
 #[cfg(windows)]
 mod shell;
+#[cfg(windows)]
+mod shortcut;
 #[cfg(windows)]
 mod single_instance;
 #[cfg(windows)]
@@ -99,7 +105,8 @@ fn main() {
         return;
     };
     let state_file = win::beside_executable("aptus-state.toml");
-    app::run(Options { folders, state_file, is_self_test: false });
+    let settings_file = win::beside_executable("aptus.toml");
+    app::run(Options { folders, state_file, settings_file, is_self_test: false });
 }
 
 #[cfg(not(windows))]

@@ -151,6 +151,20 @@ These were proposed in the requirements review and stand unless the owner object
 - **Send to Bluetooth Device:** use Windows' own "Send to" entry.  This needs checking on a real PC with Bluetooth.
 - **Open with \<Name of App\>:** a cached registry lookup, so it should not slow the menu.
 
+### Menus as lists of names
+
+**Chosen:** each right-click menu is a list of item names.  The usual menus are written in the same form as those in `aptus.toml`, so customising is editing a list, and the usual lists can be copied from the example file.
+
+**Alternative:** settings that hide or add single items need less typing for small changes, but cannot change the order, and it is harder to tell what the result will be.  The cost of whole lists is that items added to Aptus later do not appear in a customised menu.
+
+### Other programs
+
+- Programs are found by reading the registry and looking in the usual folders, on a background thread after starting and whenever `aptus.toml` changes.  Menus only use the results.  The rules are in the core (`programs`), and are tested against imaginary computers.
+- The programs that open each type of file are looked up when a folder containing that type is first shown.  If a menu is opened sooner, it just says "Open".
+- Files are always passed to other programs as full paths and as separate arguments, never through a command interpreter, so unusual names cannot be mistaken for options or commands.
+- 7-Zip gets very long selections through a temporary list file, because Windows limits the length of a command line.
+- Properties, "Open with" and "Show more options" can load other vendors' extensions, so they run in the helper.
+
 ## 8. Building and testing
 
 - `docker compose` cross-compiles the Windows executable, using the MinGW ("GNU") target, which needs no Microsoft SDK download.  The alternative, the MSVC target, is closer to Microsoft's own tools and remains available if a problem appears.  See [building.md](building.md).
@@ -193,4 +207,4 @@ Each is one or more pull requests, linked to an issue.
 | **M4 Refinement** | Split view, locked and renamed tabs, Favourites, pinned folders, large icons, grouping, path completion, address bar commands, dark mode, then phone browsing, overlays and the filter box | All the requirements are met |
 | **M5 Linux** | Choose a toolkit and build the front end on the existing core | To be decided |
 
-M0 is complete.  The code for M1 and M2 is complete, but has only been tested under Wine, which lacks the newer of Windows' two interfaces for file operations.  That part therefore needs particular attention on a Windows PC.
+M0 is complete.  The code for M1 to M3 is complete (large icons, in the View submenu, come with M4), but has only been tested under Wine, which lacks the newer of Windows' two interfaces for file operations.  That part therefore needs particular attention on a Windows PC.

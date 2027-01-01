@@ -1,0 +1,36 @@
+## Settings for Aptus Explorer.
+##
+## Lines starting with "##" are explanations.  To change a setting, remove the
+## "# " from the start of its line and of the [heading] above it.  Aptus notices
+## when this file is saved.  "Check external commands" in the Tools menu lists
+## any mistakes.
+##
+## Paths are easiest to write between single quotation marks, where "\" has no
+## special meaning.
+
+## Where to find programs that Aptus does not find by itself.
+# [programs]
+# vim = 'C:\Program Files\Vim\vim91\gvim.exe'
+# 7-zip = 'C:\Program Files\7-Zip\7zG.exe'
+# beyond-compare = 'C:\Program Files\Beyond Compare 5\BCompare.exe'
+# cmder = 'C:\Cmder\Cmder.exe'
+# cygwin = 'C:\cygwin64\bin\mintty.exe'
+# terminal = '%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe'
+# powershell = 'C:\Program Files\PowerShell\7\pwsh.exe'
+# hg-workbench = 'C:\Program Files\TortoiseHg\thgw.exe'
+
+## What the right-click menus contain, in order.  "-" is a dividing line.
+## Items that do not apply, or whose program is missing, are left out.  These
+## are the usual contents.
+# [menus]
+# file = <file>
+# folder = <folder>
+# background = <background>
+
+## Commands of your own.  To see this one, add "count-lines" to a menu above.
+## In the arguments, {path} is the selected file, {folder} is the current
+## folder, and "{paths}" on its own gives every selected file.
+# [commands.count-lines]
+# name = "Count lines"
+# program = 'C:\Tools\count.exe'
+# arguments = ["--all", "{paths}"]

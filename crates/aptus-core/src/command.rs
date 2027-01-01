@@ -1,5 +1,7 @@
 //! Everything the user can ask for, whether by menu, button or keyboard.
 
+use crate::programs::Program;
+
 /// Defines the commands with their identifiers and default shortcuts.
 macro_rules! define_commands {
     ($($name:ident => $id:literal, [$($shortcut:literal),*];)*) => {
@@ -62,6 +64,24 @@ define_commands! {
     OpenInNewTab => "open-in-new-tab", ["Ctrl+Enter"];
     CopyAsPath => "copy-as-path", ["Ctrl+Shift+C"];
     ShowMoreOptions => "show-more-options", ["Shift+F10"];
+    ChooseProgram => "choose-program", [];
+    EditWithVim => "edit-with-vim", [];
+    SelectLeft => "select-left", [];
+    CompareToLeft => "compare-to-left", [];
+    CompareSelected => "compare-selected", [];
+    CreateShortcut => "create-shortcut", [];
+    SendToBluetooth => "send-to-bluetooth", [];
+    Properties => "properties", ["Alt+Enter"];
+    NewShortcut => "new-shortcut", [];
+    CmderHere => "cmder-here", [];
+    CygwinHere => "cygwin-here", [];
+    TerminalHere => "terminal-here", [];
+    PowerShellHere => "powershell-here", [];
+    HgWorkbench => "hg-workbench", [];
+    EditSettings => "edit-settings", [];
+    CheckPrograms => "check-programs", [];
+    ShowShortcuts => "show-shortcuts", ["F1"];
+    About => "about", [];
 }
 
 impl Command {
@@ -78,7 +98,26 @@ impl Command {
                 | OpenInNewTab
                 | CopyAsPath
                 | ShowMoreOptions
+                | Properties
         )
+    }
+
+    /// The program that the command starts, if it needs one that might be
+    /// missing.
+    pub fn program(self) -> Option<Program> {
+        match self {
+            Command::EditWithVim => Some(Program::Vim),
+            Command::SelectLeft | Command::CompareToLeft | Command::CompareSelected => {
+                Some(Program::BeyondCompare)
+            }
+            Command::SendToBluetooth => Some(Program::Bluetooth),
+            Command::CmderHere => Some(Program::Cmder),
+            Command::CygwinHere => Some(Program::Cygwin),
+            Command::TerminalHere => Some(Program::Terminal),
+            Command::PowerShellHere => Some(Program::PowerShell),
+            Command::HgWorkbench => Some(Program::HgWorkbench),
+            _ => None,
+        }
     }
 
     pub fn from_id(id: &str) -> Option<Command> {

@@ -42,6 +42,13 @@ pub enum Finished {
     },
     Created {
         result: std::io::Result<String>,
+        /// Whether to let the user name it straight away.
+        rename: bool,
+    },
+    /// Another program was started, or could not be.
+    Launched {
+        program: String,
+        result: std::io::Result<()>,
     },
 }
 
@@ -134,13 +141,18 @@ impl App {
                     Err(error) => self.tell_failure(&error.to_string()),
                 }
             }
-            Finished::Created { result } => match result {
+            Finished::Launched { program, result } => {
+                if let Err(error) = result {
+                    self.tell_cannot_run(&program, &error.to_string());
+                }
+            }
+            Finished::Created { result, rename } => match result {
                 Ok(path) => {
                     let location = Location::path(path.as_str());
                     if let (Some(folder), Some(name)) = (location.parent(), location.name()) {
                         let names = vec![name.to_string()];
                         self.folder_changed(&folder);
-                        self.await_items(Awaited { folder, names, rename: true });
+                        self.await_items(Awaited { folder, names, rename });
                     }
                     self.remember_done(Some(Done::Created { path }));
                 }
@@ -290,7 +302,7 @@ impl App {
         let mailbox = Mailbox::new(self.window.get());
         std::thread::spawn(move || {
             let result = create(Path::new(&folder), name, is_folder);
-            mailbox.post(WM_FINISHED, Finished::Created { result });
+            mailbox.post(WM_FINISHED, Finished::Created { result, rename: true });
         });
     }
 

@@ -382,13 +382,12 @@ impl App {
             return;
         };
         self.activate_side(index);
-        self.menu_position.set(position);
         // The commands apply to this folder rather than the selected files.
+        self.menu_folder.replace(Some(row.location.clone()));
         self.menu_target.replace(Some(row.location));
-        if let Some(command) = self.show_menu(&aptus_core::menu::item_menu(), position) {
-            self.run(command);
-        }
+        self.show_context_menu(position);
         self.menu_target.replace(None);
+        self.menu_folder.replace(None);
     }
 
     /// The folder whose menu is open in the tree, as if it were selected.

@@ -1,0 +1,596 @@
+//! Starting other programs, and finding out what is installed.
+
+use aptus_core::archive::{self, ArchiveAction, Items};
+use aptus_core::command::Command;
+use aptus_core::i18n::Text;
+use aptus_core::location::Location;
+use aptus_core::menu::{Action, Context, Handler, MenuItem};
+use aptus_core::programs::{self, Lookup, Program, Search};
+use aptus_core::settings::{Problem, Settings};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+use windows::core::{w, PWSTR};
+use windows::Win32::Foundation::{NO_ERROR, POINT};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Registry::{
+    RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY,
+};
+use windows::Win32::System::Threading::CREATE_NEW_CONSOLE;
+use windows::Win32::UI::Shell::{
+    AssocQueryStringW, IAssocHandler, SHAssocEnumHandlers, ShellExecuteW, ASSOCF_NONE,
+    ASSOCSTR_EXECUTABLE, ASSOCSTR_FRIENDLYAPPNAME, ASSOC_FILTER_RECOMMENDED,
+};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+use crate::app::{App, WM_FINISHED};
+use crate::io::Job;
+use crate::operations::Finished;
+use crate::win::{pointer, wide, Mailbox};
+
+/// What is known about the programs on this computer.
+#[derive(Default)]
+pub struct External {
+    pub settings: RefCell<Settings>,
+    pub problems: RefCell<Vec<Problem>>,
+    settings_file: PathBuf,
+    /// When the settings were last changed, or `None` if they have not been
+    /// read yet.  The time is itself `None` if there is no file.
+    settings_time: Cell<Option<Option<SystemTime>>>,
+    pub found: RefCell<Vec<Search>>,
+    /// The programs for each extension, or `None` while being looked up.
+    handlers: RefCell<HashMap<String, Option<Handlers>>>,
+    /// The file remembered for comparing.
+    pub left: RefCell<Option<Location>>,
+    /// Whether to show the report when the search finishes.
+    pub wants_report: Cell<bool>,
+    /// The commands started, for the self-test to check instead of running.
+    pub recorded: RefCell<Option<Vec<Launch>>>,
+}
+
+/// The programs that can open one type of file.
+#[derive(Clone, Debug, Default)]
+pub struct Handlers {
+    pub usual: Option<String>,
+    pub all: Vec<Handler>,
+}
+
+/// A program to start.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    pub program: String,
+    pub arguments: Vec<String>,
+    /// The folder to start in.
+    pub folder: String,
+    pub variables: Vec<(&'static str, &'static str)>,
+}
+
+/// This computer, as seen by the search for programs.
+struct Computer;
+
+impl Lookup for Computer {
+    fn variable(&self, name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
+
+    fn registry(&self, key: &str, value: &str) -> Option<String> {
+        let (key, value) = (wide(key), wide(value));
+        // 32-bit programs have a separate part of the registry.
+        let views = [RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY];
+        let places = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+            .into_iter()
+            .flat_map(|root| views.map(|view| (root, view)));
+        for (root, view) in places {
+            let mut buffer = [0u16; 1024];
+            let mut size = std::mem::size_of_val(&buffer) as u32;
+            // Windows expands any variables in the text.
+            let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | view;
+            // SAFETY: the buffer is live and `size` is its length in bytes.
+            let result = unsafe {
+                RegGetValueW(
+                    root,
+                    pointer(&key),
+                    pointer(&value),
+                    flags,
+                    None,
+                    Some(buffer.as_mut_ptr() as *mut _),
+                    Some(&mut size),
+                )
+            };
+            if result == NO_ERROR {
+                let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(0);
+                let text = String::from_utf16_lossy(&buffer[..length]);
+                if !text.is_empty() {
+                    return Some(text);
+                }
+            }
+        }
+        None
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        // Windows Terminal is found through a special kind of link that can be
+        // run but not followed, so do not try to follow it.
+        std::fs::symlink_metadata(path).is_ok_and(|details| !details.is_dir())
+    }
+
+    fn send_to(&self, part: &str) -> Option<String> {
+        let folder = Path::new(&self.variable("APPDATA")?).join(r"Microsoft\Windows\SendTo");
+        let entries = std::fs::read_dir(folder).ok()?.flatten();
+        let is_wanted = |name: &str| name.to_lowercase().contains(part);
+        let mut paths = entries.map(|entry| entry.path());
+        let found = paths
+            .find(|path| path.file_name().is_some_and(|name| is_wanted(&name.to_string_lossy())))?;
+        Some(found.to_string_lossy().into_owned())
+    }
+}
+
+/// The settings, and the programs found by using them.
+pub struct SettingsNews {
+    settings: Settings,
+    problems: Vec<Problem>,
+    found: Vec<Search>,
+    /// When the file was last changed, or `None` if there is no file.
+    time: Option<SystemTime>,
+}
+
+/// Reads the settings and looks for every program, unless the file is as it
+/// was at the `known` time.  Any of this may involve slow drives, so it must
+/// run on a background thread.
+pub fn read_settings(path: &Path, known: Option<Option<SystemTime>>) -> Option<SettingsNews> {
+    let time = std::fs::metadata(path).and_then(|file| file.modified()).ok();
+    if known == Some(time) {
+        return None;
+    }
+    // A missing file is the same as an empty one.
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    // Some editors start the file with an invisible mark.
+    let (settings, problems) = Settings::from_text(text.trim_start_matches('\u{feff}'));
+    let find = |program: &Program| {
+        let chosen = settings.programs.get(program.id()).map(String::as_str);
+        programs::find(*program, chosen, &Computer)
+    };
+    let found = Program::ALL.iter().map(find).collect();
+    Some(SettingsNews { settings, problems, found, time })
+}
+
+/// Copies text allocated by Windows, and frees it.
+unsafe fn take_text(text: PWSTR) -> Option<String> {
+    let copy = text.to_string().ok();
+    CoTaskMemFree(Some(text.0 as *const _));
+    copy.filter(|text| !text.is_empty())
+}
+
+/// Lists the programs that can open a type of file, given with its dot.
+pub fn handlers_for(extension: &str) -> Handlers {
+    let name = wide(extension);
+    // SAFETY: the texts and buffers are live, and lengths match the buffers.
+    unsafe {
+        let query = |kind| {
+            let mut buffer = [0u16; 512];
+            let mut length = buffer.len() as u32;
+            let target = Some(PWSTR(buffer.as_mut_ptr()));
+            AssocQueryStringW(ASSOCF_NONE, kind, pointer(&name), w!("open"), target, &mut length)
+                .is_ok()
+                .then(|| {
+                    let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(0);
+                    String::from_utf16_lossy(&buffer[..end])
+                })
+                .filter(|text| !text.is_empty())
+        };
+        // With no program chosen, Windows gives the one that asks for one.
+        // Programs open by themselves, not with another.
+        let is_program =
+            [".exe", ".com", ".bat", ".cmd", ".msi", ".lnk", ".scr"].contains(&extension);
+        let is_real = (!is_program)
+            && query(ASSOCSTR_EXECUTABLE)
+                .is_none_or(|path| !path.to_lowercase().ends_with(r"\openwith.exe"));
+        let usual = query(ASSOCSTR_FRIENDLYAPPNAME).filter(|_| is_real);
+        Handlers {
+            usual,
+            all: each_handler(extension).iter().filter_map(|handler| describe(handler)).collect(),
+        }
+    }
+}
+
+unsafe fn describe(handler: &IAssocHandler) -> Option<Handler> {
+    let id = handler.GetName().ok().and_then(|text| take_text(text))?;
+    let name = handler.GetUIName().ok().and_then(|text| take_text(text))?;
+    Some(Handler { name, id })
+}
+
+/// Windows' own list of the programs recommended for a type of file.
+pub unsafe fn each_handler(extension: &str) -> Vec<IAssocHandler> {
+    const MOST: usize = 12;
+    let name = wide(extension);
+    let Ok(list) = SHAssocEnumHandlers(pointer(&name), ASSOC_FILTER_RECOMMENDED) else {
+        return Vec::new();
+    };
+    let mut result = Vec::new();
+    while result.len() < MOST {
+        let mut next = [None];
+        let mut count = 0;
+        if list.Next(&mut next, Some(&mut count)).is_err() || (count == 0) {
+            break;
+        }
+        result.extend(next.into_iter().flatten());
+    }
+    result
+}
+
+/// The extension of a name with its dot, as Windows' functions expect.
+fn dotted_extension(name: &str) -> Option<String> {
+    let (_, extension) = name.rsplit_once('.')?;
+    (!extension.is_empty()).then(|| format!(".{}", extension.to_lowercase()))
+}
+
+fn start(launch: &Launch) -> std::io::Result<()> {
+    let is_link = launch.program.to_lowercase().ends_with(".lnk");
+    if is_link {
+        // Only the shell can follow a shortcut.
+        let quoted: Vec<String> =
+            launch.arguments.iter().map(|argument| format!("\"{argument}\"")).collect();
+        let (program, arguments) = (wide(&launch.program), wide(&quoted.join(" ")));
+        // SAFETY: the texts are live and end with zeros.
+        let result = unsafe {
+            let (program, arguments) = (pointer(&program), pointer(&arguments));
+            ShellExecuteW(None, w!("open"), program, arguments, None, SW_SHOWNORMAL).0 as isize
+        };
+        // Values of 32 or below are errors.
+        return if result > 32 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
+    }
+    std::process::Command::new(&launch.program)
+        .args(&launch.arguments)
+        .current_dir(&launch.folder)
+        .envs(launch.variables.iter().copied())
+        // Without this, programs without a window of their own would be hidden,
+        // as Aptus has no console to share with them.
+        .creation_flags(CREATE_NEW_CONSOLE.0)
+        .spawn()
+        .map(drop)
+}
+
+impl External {
+    pub fn new(settings_file: PathBuf) -> External {
+        External { settings_file, ..External::default() }
+    }
+
+    pub fn path_of(&self, program: Program) -> Option<String> {
+        let found = self.found.borrow();
+        found.iter().find(|search| search.program == program)?.path.clone()
+    }
+
+    pub fn is_available(&self, program: Program) -> bool {
+        self.path_of(program).is_some()
+    }
+}
+
+impl App {
+    // ----- Settings -----
+
+    /// Reads the settings again if the file has changed, in the background.
+    pub fn check_settings(&self) {
+        let path = self.external.settings_file.clone();
+        self.io().start(Job::ReadSettings { path, known: self.external.settings_time.get() });
+    }
+
+    pub fn settings_were_read(&self, news: SettingsNews) {
+        self.external.settings_time.set(Some(news.time));
+        if !news.problems.is_empty() {
+            self.tell(self.translations.get(Text::StatusSettings).to_string());
+        }
+        self.external.settings.replace(news.settings);
+        self.external.problems.replace(news.problems);
+        self.external.found.replace(news.found);
+        if self.external.wants_report.take() {
+            let title = self.translations.command(Command::CheckPrograms);
+            crate::report::show(self, title, &self.programs_report());
+        }
+    }
+
+    /// Opens the settings in an editor, creating the file if necessary.
+    pub fn edit_settings(&self) {
+        let file = self.external.settings_file.clone();
+        let vim = self.external.path_of(Program::Vim);
+        let launch = Launch {
+            program: vim.unwrap_or_else(|| "notepad.exe".to_string()),
+            arguments: vec![file.to_string_lossy().into_owned()],
+            folder: file.parent().unwrap_or(Path::new("")).to_string_lossy().into_owned(),
+            ..Launch::default()
+        };
+        self.launch_after(launch, move || {
+            // Older versions of Notepad need Windows' line endings.
+            let text = Settings::example().replace('\n', "\r\n");
+            match std::fs::File::create_new(&file) {
+                Ok(mut created) => created.write_all(text.as_bytes()),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                Err(error) => Err(error),
+            }
+        });
+    }
+
+    /// Looks for the programs again, and then lists the results.
+    pub fn check_programs(&self) {
+        self.external.settings_time.set(None);
+        self.external.wants_report.set(true);
+        self.check_settings();
+    }
+
+    pub fn programs_report(&self) -> String {
+        let translations = &self.translations;
+        let mut lines: Vec<String> = Vec::new();
+        for problem in self.external.problems.borrow().iter() {
+            match problem {
+                Problem::Unreadable(reason) => {
+                    lines.push(translations.get(Text::SettingsUnreadable).to_string());
+                    lines.extend(reason.lines().map(str::to_string));
+                }
+                Problem::UnknownProgram(name) => {
+                    lines
+                        .push(translations.format(Text::SettingsUnknownProgram, &[("name", name)]));
+                }
+                Problem::UnknownItem(name) => {
+                    lines.push(translations.format(Text::SettingsUnknownItem, &[("name", name)]));
+                }
+            }
+            lines.push(String::new());
+        }
+        let found = self.external.found.borrow();
+        for search in found.iter() {
+            let name = translations.get(search.program.text());
+            match &search.path {
+                Some(path) => {
+                    lines.push(translations.format(Text::ReportFound, &[("name", name)]));
+                    lines.push(format!("    {path}"));
+                }
+                None => {
+                    lines.push(translations.format(Text::ReportNotFound, &[("name", name)]));
+                    lines.extend(search.tried.iter().map(|place| format!("    {place}")));
+                    let id = search.program.id();
+                    lines.push(translations.format(Text::ReportAdvice, &[("id", id)]));
+                }
+            }
+            lines.push(String::new());
+        }
+        lines.join("\r\n")
+    }
+
+    // ----- Menus -----
+
+    /// Finds out which programs open the types of file in a folder, so that
+    /// this is already known when a menu is opened.
+    pub fn learn_handlers<'a>(&self, names: impl Iterator<Item = &'a str>) {
+        const MOST: usize = 50;
+        let extensions: HashSet<String> = names.filter_map(dotted_extension).take(MOST).collect();
+        for extension in extensions {
+            let is_new = !self.external.handlers.borrow().contains_key(&extension);
+            if is_new {
+                self.external.handlers.borrow_mut().insert(extension.clone(), None);
+                self.io().start(Job::FindHandlers(extension));
+            }
+        }
+    }
+
+    pub fn handlers_found(&self, extension: String, handlers: Handlers) {
+        self.external.handlers.borrow_mut().insert(extension, Some(handlers));
+    }
+
+    /// The programs for the selected files, if they are all of one type.
+    fn handlers_of(&self, items: &[(Location, bool)]) -> Handlers {
+        let extension = |(location, is_folder): &(Location, bool)| {
+            location.name().filter(|_| !is_folder).and_then(dotted_extension)
+        };
+        let first = items.first().and_then(extension);
+        if !items.iter().all(|item| extension(item) == first) {
+            return Handlers::default();
+        }
+        let known = self.external.handlers.borrow();
+        first.and_then(|extension| known.get(&extension).cloned().flatten()).unwrap_or_default()
+    }
+
+    /// Shows the right-click menu for some items, or for the empty space.
+    pub fn show_context_menu(&self, position: POINT) {
+        self.menu_position.set(position);
+        if let Some(action) = self.show_menu(&self.context_menu(), position) {
+            self.act(action);
+        }
+    }
+
+    /// The right-click menu that suits the selection.
+    pub fn context_menu(&self) -> Vec<MenuItem> {
+        let items = self.selected_places();
+        let handlers = self.handlers_of(&items);
+        let left = self.external.left.borrow().clone();
+        Context {
+            translations: &self.translations,
+            settings: &self.external.settings.borrow(),
+            items: &items,
+            handlers: &handlers.all,
+            usual_handler: handlers.usual.as_deref().filter(|_| items.len() == 1),
+            left: left.as_ref(),
+            is_available: &|program| self.external.is_available(program),
+        }
+        .menu()
+    }
+
+    fn selected_places(&self) -> Vec<(Location, bool)> {
+        self.selection().into_iter().map(|(location, entry)| (location, entry.is_folder)).collect()
+    }
+
+    pub fn selected_paths(&self) -> Vec<String> {
+        let items = self.selected_places();
+        items.iter().filter_map(|(item, _)| item.as_path()).map(str::to_string).collect()
+    }
+
+    /// The folder being viewed, or the one whose menu was opened in the tree.
+    fn current_folder(&self) -> Option<String> {
+        let target = self.menu_target.borrow().clone();
+        let folder = match target {
+            Some(target) => target.parent()?,
+            None => self.session.borrow().tab().pane().location.clone(),
+        };
+        folder.as_path().map(str::to_string)
+    }
+
+    /// Carries out the choice made in a menu.
+    pub fn act(&self, action: Action) {
+        match action {
+            Action::Command(command) => self.run(command),
+            Action::Archive(action) => self.run_archive(action),
+            Action::OpenWith(program) => {
+                let paths = self.selected_paths();
+                self.ask_helper(&aptus_core::helper_protocol::Request::OpenWith { program, paths });
+            }
+            Action::Custom(id) => {
+                let custom = self.external.settings.borrow().commands.get(&id).cloned();
+                if let Some(custom) = custom {
+                    let folder = self.current_folder().unwrap_or_default();
+                    let arguments = custom.arguments_for(&folder, &self.selected_paths());
+                    self.launch(Launch {
+                        program: custom.program,
+                        arguments,
+                        folder,
+                        ..Launch::default()
+                    });
+                }
+            }
+        }
+    }
+
+    // ----- Starting programs -----
+
+    /// Starts a program in the background, as Windows may need to check it for
+    /// viruses first.
+    fn launch(&self, launch: Launch) {
+        self.launch_after(launch, || Ok(()));
+    }
+
+    /// Starts a program once something else has been done.
+    fn launch_after(
+        &self,
+        launch: Launch,
+        prepare: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+    ) {
+        if let Some(recorded) = self.external.recorded.borrow_mut().as_mut() {
+            recorded.push(launch);
+            return;
+        }
+        let mailbox = Mailbox::new(self.window.get());
+        std::thread::spawn(move || {
+            let result = prepare().and_then(|()| start(&launch));
+            mailbox.post(WM_FINISHED, Finished::Launched { program: launch.program, result });
+        });
+    }
+
+    /// Runs a command that starts one of the known programs.
+    pub fn run_program(&self, command: Command) {
+        let Some(program) = command.program() else {
+            return;
+        };
+        let Some(path) = self.external.path_of(program) else {
+            // It may have been uninstalled, or run by a shortcut.
+            self.check_programs();
+            return;
+        };
+        let selected = self.selected_paths();
+        let Some(folder) = self.current_folder().or_else(|| selected.first().cloned()) else {
+            return;
+        };
+        let text = |arguments: &[&str]| -> Vec<String> {
+            arguments.iter().map(|argument| argument.to_string()).collect()
+        };
+        // A folder chosen from a menu, as opposed to the one being viewed.
+        let chosen = self
+            .menu_folder
+            .borrow()
+            .as_ref()
+            .and_then(|folder| folder.as_path().map(str::to_string));
+        let here = chosen.unwrap_or_else(|| folder.clone());
+        let launch = Launch { program: path, folder: here, ..Launch::default() };
+        let launch = match command {
+            Command::EditWithVim => {
+                // `--` stops Vim from taking a name as an option.
+                let arguments = [text(&["--"]), selected].concat();
+                Launch { arguments, folder, ..launch }
+            }
+            Command::SelectLeft => {
+                if let Some((left, _)) = self.selected_places().first() {
+                    self.external.left.replace(Some(left.clone()));
+                    let name = self.short_name(left);
+                    self.tell(
+                        self.translations.format(Text::StatusLeftSelected, &[("name", &name)]),
+                    );
+                }
+                return;
+            }
+            Command::CompareToLeft => {
+                let left = self.external.left.borrow().clone();
+                let left = left.and_then(|left| left.as_path().map(str::to_string));
+                let (Some(left), Some(right)) = (left, selected.first()) else {
+                    return;
+                };
+                Launch { arguments: vec![left, right.clone()], folder, ..launch }
+            }
+            Command::CompareSelected => Launch { arguments: selected, folder, ..launch },
+            Command::SendToBluetooth => Launch { arguments: selected, folder, ..launch },
+            Command::CmderHere => {
+                let arguments = vec!["/START".to_string(), launch.folder.clone()];
+                Launch { arguments, ..launch }
+            }
+            Command::CygwinHere => Launch {
+                arguments: text(&["-i", "/Cygwin-Terminal.ico", "-"]),
+                // Tells its shell to stay in this folder.
+                variables: vec![("CHERE_INVOKING", "1")],
+                ..launch
+            },
+            // `.` avoids Terminal's special treatment of `;` in paths.
+            Command::TerminalHere => Launch { arguments: text(&["-d", "."]), ..launch },
+            Command::PowerShellHere => launch,
+            Command::HgWorkbench => Launch { arguments: text(&["workbench"]), ..launch },
+            _ => return,
+        };
+        self.launch(launch);
+    }
+
+    fn run_archive(&self, action: ArchiveAction) {
+        /// Windows allows about 32,000 letters in all.
+        const LONGEST: usize = 24_000;
+        let Some(program) = self.external.path_of(Program::SevenZip) else {
+            return;
+        };
+        let Some(folder) = self.current_folder() else {
+            return;
+        };
+        let (items, paths) = (self.selected_places(), self.selected_paths());
+        let name = archive::archive_name(&items);
+        let length: usize = paths.iter().map(|path| path.len() + 8).sum();
+        let arguments = if length < LONGEST {
+            archive::arguments(action, &folder, &name, &Items::Each(&paths))
+        } else {
+            let list = std::env::temp_dir().join(format!("aptus-list-{}.txt", std::process::id()));
+            if let Err(error) = std::fs::write(&list, paths.join("\r\n")) {
+                self.tell_cannot_run(&program, &error.to_string());
+                return;
+            }
+            let list = list.to_string_lossy();
+            archive::arguments(action, &folder, &name, &Items::ListedIn(&list))
+        };
+        let program = if archive::uses_main_window(action) {
+            Path::new(&program).with_file_name("7zFM.exe").to_string_lossy().into_owned()
+        } else {
+            program
+        };
+        self.launch(Launch { program, arguments, folder, ..Launch::default() });
+    }
+
+    pub fn tell_cannot_run(&self, program: &str, reason: &str) {
+        crate::log::write(&format!("Could not start {program}: {reason}"));
+        let name = Path::new(program).file_name().unwrap_or_default().to_string_lossy();
+        let values = [("name", name.as_ref()), ("reason", reason)];
+        self.tell(self.translations.format(Text::StatusCannotRun, &values));
+    }
+}

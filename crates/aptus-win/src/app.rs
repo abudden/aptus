@@ -37,6 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::chrome::Chrome;
 use crate::drag::{self, Dragging};
+use crate::external::External;
 use crate::helper_client::HelperState;
 use crate::io::{self, Io, Job, Reply};
 use crate::list::{list_procedure, Side, COLUMNS};
@@ -93,6 +94,7 @@ pub struct App {
     pub menus: Menus,
     pub helper: HelperState,
     pub operations: Operations,
+    pub external: External,
     pub dragging: Dragging,
     /// Files that have been cut, and so are shown faintly.
     pub cut: RefCell<HashSet<Location>>,
@@ -124,6 +126,8 @@ pub struct App {
     pub menu_position: Cell<POINT>,
     /// The folder in the tree whose menu is open.
     pub menu_target: RefCell<Option<Location>>,
+    /// The folder whose menu is open, whether in the tree or the list.
+    pub menu_folder: RefCell<Option<Location>>,
     state_file: PathBuf,
     has_started: Cell<bool>,
     is_change_timer_running: Cell<bool>,
@@ -140,6 +144,7 @@ pub struct Options {
     /// Folders given on the command line.
     pub folders: Vec<Location>,
     pub state_file: PathBuf,
+    pub settings_file: PathBuf,
     pub is_self_test: bool,
 }
 
@@ -152,7 +157,8 @@ pub fn run(options: Options) {
         theme::register_fonts();
         // There is one per process and it is needed until exit, so leaking it
         // is simpler and safer than freeing it.
-        let app: &'static App = Box::leak(Box::new(App::new(options.state_file)));
+        let app: &'static App =
+            Box::leak(Box::new(App::new(options.state_file, options.settings_file)));
         APP.set(Some(app));
         for folder in options.folders {
             app.session.borrow_mut().open_in_new_tab(folder);
@@ -168,7 +174,7 @@ pub fn run(options: Options) {
         }
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
-            if keyboard::handle(app, &message) {
+            if crate::report::handle_key(&message) || keyboard::handle(app, &message) {
                 continue;
             }
             let _ = TranslateMessage(&message);
@@ -191,7 +197,7 @@ pub fn typed_location(text: &str) -> Option<Location> {
 }
 
 impl App {
-    fn new(state_file: PathBuf) -> App {
+    fn new(state_file: PathBuf, settings_file: PathBuf) -> App {
         const DEFAULT_DPI: u32 = 96;
         let state = aptus_core::store::load(&state_file, |text| State::from_text(text, home()))
             .unwrap_or_else(|| State::new(home()));
@@ -225,6 +231,8 @@ impl App {
             message: RefCell::new(None),
             menu_position: Cell::default(),
             menu_target: RefCell::default(),
+            menu_folder: RefCell::default(),
+            external: External::new(settings_file),
             state_file,
             has_started: Cell::new(false),
             is_change_timer_running: Cell::new(false),
@@ -677,6 +685,8 @@ impl App {
                     let _ = unsafe { InvalidateRect(Some(side.list.get()), None, false) };
                 }
             }
+            Reply::Settings(news) => self.settings_were_read(news),
+            Reply::Handlers { extension, handlers } => self.handlers_found(extension, handlers),
             Reply::Saved(Ok(())) => {}
             Reply::Saved(Err(error)) => {
                 let reason = error.to_string();
@@ -699,6 +709,10 @@ impl App {
         }
         if received.is_changed {
             self.show_known();
+            if let Some(entries) = self.entries_of(location) {
+                let files = entries.iter().filter(|entry| !entry.is_folder);
+                self.learn_handlers(files.map(|entry| entry.name.as_str()));
+            }
         }
         self.finish_starting();
     }
@@ -799,6 +813,13 @@ impl App {
         }
     }
 
+    /// Looks at the settings again, unless the window is still being created.
+    fn check_settings_later(&self) {
+        if self.has_started.get() {
+            self.check_settings();
+        }
+    }
+
     /// Forgets folders that no tab shows, so that memory use stays small.
     fn forget_unused_folders(&self) {
         let mut wanted = HashSet::from([Location::ThisPc]);
@@ -825,6 +846,7 @@ impl App {
         }
         log::timing("Start to first complete paint", win::time_since_process_start());
         self.start_helper();
+        self.check_settings();
         // SAFETY: the timer belongs to our window.
         unsafe { SetTimer(Some(self.window.get()), CHECK_TIMER, CHECK_INTERVAL_MS, None) };
         // The names of the drives are needed for tabs as well as This PC.
@@ -1031,7 +1053,9 @@ impl App {
             Command::UndoCloseTab => session.can_undo_close(),
             Command::Undo => self.undo_text().is_some(),
             Command::Paste => pane.location.as_path().is_some() && clipboard::has_files(),
-            Command::NewFolder | Command::NewTextFile => pane.location.as_path().is_some(),
+            Command::NewFolder | Command::NewTextFile | Command::NewShortcut => {
+                pane.location.as_path().is_some()
+            }
             _ => true,
         };
         let is_checked = match command {
@@ -1078,7 +1102,10 @@ impl App {
             }),
             Command::NextTab => self.change(|session| session.activate_neighbour(true)),
             Command::PreviousTab => self.change(|session| session.activate_neighbour(false)),
-            Command::OpenInExplorer => self.open_in_explorer(&here),
+            Command::OpenInExplorer => {
+                let chosen = self.menu_folder.borrow().clone();
+                self.open_in_explorer(&chosen.unwrap_or(here));
+            }
             Command::Exit => {
                 // SAFETY: the window is ours.
                 let _ = unsafe {
@@ -1167,13 +1194,63 @@ impl App {
             }
             Command::ShowMoreOptions => {
                 // With nothing selected, the menu is for the folder itself.
-                let target = self.selection().first().map_or(here, |(target, _)| target.clone());
-                if let Some(path) = target.as_path() {
-                    let POINT { x, y } = self.menu_position.get();
-                    self.ask_helper(&Request::ShowMenu { x, y, path: path.to_string() });
+                let POINT { x, y } = self.menu_position.get();
+                let paths = self.selected_paths();
+                if !paths.is_empty() {
+                    self.ask_helper(&Request::ShowMenu { x, y, paths });
+                } else if let Some(path) = here.as_path() {
+                    self.ask_helper(&Request::ShowFolderMenu { x, y, path: path.to_string() });
                 }
             }
+            Command::Properties => {
+                let mut paths = self.selected_paths();
+                if paths.is_empty() {
+                    paths.extend(here.as_path().map(str::to_string));
+                }
+                if !paths.is_empty() {
+                    self.ask_helper(&Request::Properties { paths });
+                }
+            }
+            Command::ChooseProgram => {
+                if let Some(path) = self.selected_paths().into_iter().next() {
+                    self.ask_helper(&Request::ChooseProgram { path });
+                }
+            }
+            Command::EditWithVim
+            | Command::SelectLeft
+            | Command::CompareToLeft
+            | Command::CompareSelected
+            | Command::SendToBluetooth
+            | Command::CmderHere
+            | Command::CygwinHere
+            | Command::TerminalHere
+            | Command::PowerShellHere
+            | Command::HgWorkbench => self.run_program(command),
+            Command::CreateShortcut => self.create_shortcuts(),
+            Command::NewShortcut => self.new_shortcut(),
+            Command::EditSettings => self.edit_settings(),
+            Command::CheckPrograms => self.check_programs(),
+            Command::ShowShortcuts => {
+                let title = self.translations.command(command);
+                crate::report::show(self, title, &self.shortcuts_report());
+            }
+            Command::About => {
+                let version = [("version", env!("CARGO_PKG_VERSION"))];
+                let text = self.translations.format(Text::AboutText, &version);
+                let title = self.translations.command(command);
+                crate::report::show(self, title, &text.replace('|', "\r\n\r\n"));
+            }
         }
+    }
+
+    /// Every command that has a shortcut, one to a line.
+    fn shortcuts_report(&self) -> String {
+        let with_keys = Command::ALL.iter().filter(|command| !command.shortcuts().is_empty());
+        let line = |command: &Command| {
+            let name = self.translations.command(*command);
+            format!("{name}\t{}", command.shortcuts().join(", "))
+        };
+        with_keys.map(line).collect::<Vec<_>>().join("\r\n")
     }
 
     // ----- Typing a new name -----
@@ -1409,7 +1486,10 @@ unsafe extern "system" fn window_procedure(
         WM_CHANGED => app.note_changes(receive::<Changed>(lparam)),
         // A drive has been added or removed.
         WM_DEVICECHANGE => app.read(&Location::ThisPc),
-        WM_ACTIVATEAPP if (wparam.0 != 0) => app.check_all(),
+        WM_ACTIVATEAPP if (wparam.0 != 0) => {
+            app.check_all();
+            app.check_settings_later();
+        }
         WM_IO_REPLY => app.received(receive::<Reply>(lparam)),
         WM_HELPER_EVENT => app.helper_reported(receive(lparam)),
         WM_SKIP_HEADING => app.skip_heading(lparam.0 as usize, wparam.0),

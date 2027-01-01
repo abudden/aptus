@@ -118,8 +118,10 @@ impl App {
             self.tell(self.translations.format(Text::StatusHelperProblem, &[("reason", reason)]));
             return;
         }
-        // Opening a file reports only failures, so there is nothing to await.
-        if !matches!(request, Request::Open { .. }) {
+        // Only menus report when they appear, so only they can be timed.
+        let is_menu = matches!(request, Request::ShowMenu { .. } | Request::ShowFolderMenu { .. });
+        let is_test = matches!(request, Request::Crash | Request::Hang);
+        if is_menu || is_test {
             // SAFETY: the timer belongs to our window.
             unsafe { SetTimer(Some(self.window.get()), HELPER_TIMER, TIMEOUT_MS, None) };
         }

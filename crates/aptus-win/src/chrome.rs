@@ -98,7 +98,7 @@ impl App {
     fn bar_menus(&self) -> Vec<(RECT, &'static str)> {
         let bar = self.areas().menu_bar;
         let mut left = self.scale(4);
-        aptus_core::menu::menu_bar()
+        self.menu_bar()
             .iter()
             .map(|(title, _)| {
                 let title = self.translations.get(*title);
@@ -634,8 +634,8 @@ impl App {
             let mut position = point;
             // SAFETY: the window handle is ours and the point is live.
             let _ = unsafe { ClientToScreen(self.window.get(), &mut position) };
-            if let Some(command) = self.show_menu(&aptus_core::menu::tab_menu(), position) {
-                self.run(command);
+            if let Some(action) = self.show_menu(&aptus_core::menu::tab_menu(), position) {
+                self.act(action);
             }
         }
     }

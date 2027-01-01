@@ -1,7 +1,8 @@
 //! Menus drawn by Aptus, so that they use its font and colours.
 
 use aptus_core::command::Command;
-use aptus_core::menu::MenuItem;
+use aptus_core::i18n::Text;
+use aptus_core::menu::{Action, MenuItem};
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
 use windows::core::PCWSTR;
@@ -19,7 +20,7 @@ use crate::win::draw_text;
 struct Drawn {
     text: String,
     shortcut: &'static str,
-    command: Option<Command>,
+    action: Option<Action>,
     is_checked: bool,
     is_enabled: bool,
     is_separator: bool,
@@ -50,8 +51,8 @@ const RIGHT_MARGIN: i32 = 24;
 const SHORTCUT_GAP: i32 = 28;
 
 impl App {
-    /// Shows a menu and returns the command chosen, if any.
-    pub fn show_menu(&self, items: &[MenuItem], position: POINT) -> Option<Command> {
+    /// Shows a menu and returns what was chosen, if anything.
+    pub fn show_menu(&self, items: &[MenuItem], position: POINT) -> Option<Action> {
         self.menus.items.borrow_mut().clear();
         self.menus.started.set(Some(Instant::now()));
         // SAFETY: the menu is created, used and destroyed here, and the window
@@ -73,8 +74,8 @@ impl App {
             chosen as usize
         };
         let index = chosen.checked_sub(1)?;
-        let command = self.menus.items.borrow().get(index)?.command;
-        command
+        let action = self.menus.items.borrow().get(index)?.action.clone();
+        action
     }
 
     unsafe fn build_menu(&self, items: &[MenuItem]) -> Option<HMENU> {
@@ -85,7 +86,7 @@ impl App {
                     Drawn {
                         text: String::new(),
                         shortcut: "",
-                        command: None,
+                        action: None,
                         is_checked: false,
                         is_enabled: false,
                         is_separator: true,
@@ -99,9 +100,30 @@ impl App {
                         Drawn {
                             text: self.command_text(*command),
                             shortcut: command.shortcuts().first().unwrap_or(&""),
-                            command: Some(*command),
+                            action: Some(Action::Command(*command)),
                             is_checked: state.is_checked,
                             is_enabled: state.is_enabled,
+                            is_separator: false,
+                            has_submenu: false,
+                        },
+                        None,
+                    )
+                }
+                MenuItem::Named(text, action) => {
+                    // One named after the selection may still be a command.
+                    let command = match action {
+                        Action::Command(command) => Some(*command),
+                        _ => None,
+                    };
+                    let state = command.map(|command| self.command_state(command));
+                    let shortcut = command.and_then(|command| command.shortcuts().first());
+                    (
+                        Drawn {
+                            text: text.clone(),
+                            shortcut: shortcut.unwrap_or(&""),
+                            action: Some(action.clone()),
+                            is_checked: state.as_ref().is_some_and(|state| state.is_checked),
+                            is_enabled: state.as_ref().is_none_or(|state| state.is_enabled),
                             is_separator: false,
                             has_submenu: false,
                         },
@@ -112,7 +134,7 @@ impl App {
                     Drawn {
                         text: self.translations.get(*text).to_string(),
                         shortcut: "",
-                        command: None,
+                        action: None,
                         is_checked: false,
                         is_enabled: true,
                         is_separator: false,
@@ -143,10 +165,14 @@ impl App {
         Some(menu)
     }
 
+    pub fn menu_bar(&self) -> Vec<(Text, Vec<MenuItem>)> {
+        aptus_core::menu::menu_bar(&|program| self.external.is_available(program))
+    }
+
     /// Opens a menu of the menu bar, and its neighbours if the user moves
     /// along the bar.
     pub fn show_bar_menu(&self, first: usize) {
-        let bar = aptus_core::menu::menu_bar();
+        let bar = self.menu_bar();
         let mut position = Some(first % bar.len());
         while let Some(index) = position {
             self.menus.bar_position.set(Some(index));
@@ -166,8 +192,8 @@ impl App {
             self.menus.bar_position.set(None);
             self.repaint_chrome();
             position = self.menus.next.take();
-            if let Some(command) = chosen {
-                self.run(command);
+            if let Some(action) = chosen {
+                self.act(action);
                 return;
             }
         }
@@ -265,7 +291,7 @@ impl App {
             ..area
         };
         // The first item for files is what a double-click does, so it is bold.
-        let is_default = drawn.command == Some(Command::Open);
+        let is_default = drawn.action == Some(Action::Command(Command::Open));
         let font = if is_default { fonts.bold } else { fonts.regular };
         draw_text(item.hDC, &drawn.text, font, colour, text_area, format);
         let shortcut_format = format | DT_RIGHT;
@@ -293,7 +319,7 @@ unsafe extern "system" fn menu_filter(code: i32, wparam: WPARAM, lparam: LPARAM)
         let message = &*(lparam.0 as *const MSG);
         let menus = &app.menus;
         let current = menus.bar_position.get().unwrap_or(0);
-        let count = aptus_core::menu::menu_bar().len();
+        let count = app.menu_bar().len();
         let next = match message.message {
             WM_MOUSEMOVE => {
                 let mut position = message.pt;

@@ -100,3 +100,65 @@ folder.denied = You do not have permission to open this folder
 folder.waiting = Aptus will show it as soon as it can be opened.
 button.nearest = Go to the nearest available folder
 button.retry = Try again
+
+menu.tools = Tools
+menu.help = Help
+menu.open-with = Open with
+menu.seven-zip = 7-Zip
+
+command.choose-program = Choose another program…
+command.edit-with-vim = Edit with Vim
+command.select-left = Select left side to compare
+command.compare-to-left = Compare to left side
+command.compare-selected = Compare
+command.create-shortcut = Create shortcut
+command.send-to-bluetooth = Send to Bluetooth device
+command.properties = Properties
+command.new-shortcut = New Shortcut
+command.cmder-here = Cmder here
+command.cygwin-here = Cygwin shell here
+command.terminal-here = Terminal here
+command.powershell-here = PowerShell here
+command.hg-workbench = Hg Workbench
+command.edit-settings = Edit settings
+command.check-programs = Check external commands
+command.show-shortcuts = Keyboard shortcuts
+command.about = About Aptus Explorer
+
+open.with-program = Open with {name}
+compare.to-named = Compare to “{name}”
+
+archive.open = Open archive
+archive.extract = Extract files…
+archive.extract-here = Extract here
+archive.extract-to = Extract to “{name}\”
+archive.test = Test archive
+archive.add = Add to archive…
+archive.add-to = Add to “{name}”
+
+program.vim = Vim
+program.seven-zip = 7-Zip
+program.beyond-compare = Beyond Compare
+program.cmder = Cmder
+program.cygwin = Cygwin
+program.terminal = Windows Terminal
+program.powershell = PowerShell
+program.hg-workbench = TortoiseHg Workbench
+program.bluetooth = Bluetooth
+
+report.found = {name}: found
+report.not-found = {name}: NOT FOUND.  Looked in:
+report.advice = Commands for programs that were not found are left out of the menus.  If a program is installed somewhere else, give its path under [programs] in aptus.toml, using this name: {id}
+
+settings.unreadable = aptus.toml could not be understood, so it is being ignored:
+settings.unknown-program = aptus.toml: there is no program called “{name}”
+settings.unknown-item = aptus.toml: there is no menu item or command called “{name}”
+
+status.settings = aptus.toml has a mistake in it.  See Tools, Check external commands.
+status.cannot-run = Could not start {name}: {reason}
+status.left-selected = “{name}” will be compared to whatever you choose next
+
+new.shortcut = New shortcut
+new.shortcut-to = {name} - Shortcut
+
+about.text = Aptus Explorer {version}|A simple but fast file explorer.|Licensed under the GNU General Public License, version 3.|Includes the Atkinson Hyperlegible font, copyright 2020 Braille Institute of America, Inc., under the SIL Open Font License.
