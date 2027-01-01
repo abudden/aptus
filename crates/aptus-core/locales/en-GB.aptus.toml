@@ -43,8 +43,11 @@
 
 ## Commands of your own.  To see this one, add "count-lines" to a menu above.
 ## In the arguments, {path} is the selected file, {folder} is the current
-## folder, and "{paths}" on its own gives every selected file.
+## folder, and "{paths}" on its own gives every selected file.  With {path}, the
+## program is started once for each file.  The "files" line is optional, and
+## shows the command only for files with names like these.
 # [commands.count-lines]
 # name = "Count lines"
 # program = 'C:\Tools\count.exe'
 # arguments = ["--all", "{paths}"]
+# files = ["*.txt", "Report*.csv"]

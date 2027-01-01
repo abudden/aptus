@@ -8,9 +8,11 @@
 use aptus_core::command::Command;
 use aptus_core::i18n::Text;
 use aptus_core::menu::{self, MenuKind, ITEM_LINE, SUBMENUS};
+use aptus_core::pattern;
 use aptus_core::programs::Program;
 use aptus_core::settings::{CustomCommand, Problem, Settings};
 use aptus_core::settings_edit;
+use aptus_core::windows_menu::Found;
 use std::cell::{Cell, RefCell};
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -27,7 +29,7 @@ use crate::app::{App, APP};
 use crate::win::{
     app_icon, draw_text, pointer, receive, send, text_of_control, wide, Mailbox, HANDLED,
 };
-use crate::{file_chooser, theme};
+use crate::{file_chooser, theme, windows_menu};
 
 const CLASS: PCWSTR = w!("AptusOptions");
 /// The draft has been written, or could not be.
@@ -35,6 +37,8 @@ const WM_SAVED: u32 = WM_APP + 1;
 const WM_FILE_CHOSEN: u32 = WM_APP + 2;
 /// Create the page again.
 const WM_REBUILD: u32 = WM_APP + 3;
+/// The commands in Windows' own menus have been read.
+const WM_FOUND: u32 = WM_APP + 4;
 
 // Sizes for a standard screen.
 const WIDTH: i32 = 740;
@@ -111,9 +115,14 @@ pub enum Field {
     Commands,
     NewCommand,
     DeleteCommand,
+    /// Shows the commands in Windows' own menus.
+    FromWindows,
+    WindowsCommands,
+    CopyCommand,
     CommandName,
     CommandProgram,
     CommandArguments,
+    CommandFiles,
     ShellProgram,
     ShellArguments,
     /// Chooses a file for the control just before it.
@@ -142,6 +151,8 @@ pub struct OptionsWindow {
     controls: RefCell<Vec<(HWND, Field)>>,
     /// The identifier of the command being edited.
     command: RefCell<Option<String>>,
+    /// The commands in Windows' own menus, while choosing one to copy.
+    found: RefCell<Option<Vec<Found>>>,
     /// Set while the program changes controls, which Windows also reports.
     is_filling: Cell<bool>,
     /// The line at the bottom that says what is wrong.
@@ -221,6 +232,7 @@ impl App {
         options.command.replace(draft.settings.commands.keys().next().cloned());
         options.draft.replace(draft);
         options.page.set(Page::General);
+        options.found.replace(None);
         // SAFETY: ordinary window creation on the main thread.
         if let Err(error) = unsafe { self.create_options() } {
             crate::log::write(&format!("Could not show the options: {error}"));
@@ -521,7 +533,8 @@ impl App {
         let commands = self.options.draft.borrow().settings.commands.clone();
         let chosen = self.options.command.borrow().clone();
         let names: Vec<String> = commands.values().map(|command| command.name.clone()).collect();
-        let bottom = PAGE_BOTTOM - BUTTON_HEIGHT - 8;
+        // There are two rows of buttons under the list.
+        let bottom = PAGE_BOTTOM - ((BUTTON_HEIGHT + 6) * 2) - 2;
         let place = (LEFT, MARGIN, LIST_WIDTH, bottom - MARGIN);
         let list = self.add_list(Field::Commands, &names, place);
         let position = commands.keys().position(|id| Some(id) == chosen.as_ref());
@@ -532,8 +545,14 @@ impl App {
         self.add_button(Field::NewCommand, Text::OptionsNew, LEFT, bottom + 8, half);
         let second = LEFT + half + 6;
         self.add_button(Field::DeleteCommand, Text::OptionsDelete, second, bottom + 8, half);
+        let top = bottom + 8 + BUTTON_HEIGHT + 6;
+        self.add_button(Field::FromWindows, Text::OptionsFromWindows, LEFT, top, LIST_WIDTH);
 
         let (left, width) = (LEFT + LIST_WIDTH + 14, PAGE_WIDTH - LIST_WIDTH - 14);
+        if let Some(found) = self.options.found.borrow().as_ref() {
+            self.create_found(found, left, width);
+            return;
+        }
         let Some(command) = chosen.and_then(|id| commands.get(&id).cloned()) else {
             let note = self.translations.get(Text::OptionsCommandsNote);
             self.add_label(note, (left, MARGIN, width, LINE_HEIGHT * 5));
@@ -558,15 +577,56 @@ impl App {
         self.add_arguments(Field::CommandArguments, &command.arguments, (left, top, width, 74));
         top += 78;
         label(Text::OptionsArgumentsNote, top, 3);
-        top += (LINE_HEIGHT * 3) + 8;
+        top += (LINE_HEIGHT * 3) + 6;
+        label(Text::OptionsFiles, top, 1);
+        top += LINE_HEIGHT + 1;
+        let hint = self.translations.get(Text::OptionsFilesHint);
+        let files = pattern::to_line(&command.files);
+        self.add_edit(Field::CommandFiles, &files, hint, left, top, width);
+        top += EDIT_HEIGHT + 8;
         for (kind, text) in MenuKind::ALL.iter().zip([
             Text::OptionsInMenuFile,
             Text::OptionsInMenuFolder,
             Text::OptionsInMenuBackground,
         ]) {
             self.add_switch_at(Switch::InMenu(*kind), self.translations.get(text), left, top);
-            top += 24;
+            top += 22;
         }
+    }
+
+    /// The commands in Windows' own menus, in place of the details of one.
+    fn create_found(&self, found: &[Found], left: i32, width: i32) {
+        let note = if found.is_empty() {
+            Text::OptionsFromWindowsNone
+        } else {
+            Text::OptionsFromWindowsNote
+        };
+        let note = self.translations.get(note);
+        self.add_label(note, (left, MARGIN, width, LINE_HEIGHT * 2));
+        if found.is_empty() {
+            return;
+        }
+        let describe = |found: &Found| {
+            let place = if found.command.files.is_empty() {
+                let (_, name) = PAGES
+                    .iter()
+                    .find(|(page, _)| {
+                        matches!(page, Page::Menu(kind) if MenuKind::ALL[*kind] == found.kind)
+                    })
+                    .unwrap_or(&PAGES[0]);
+                self.translations.get(*name).to_string()
+            } else {
+                pattern::to_line(&found.command.files)
+            };
+            let parts = [("name", found.command.name.as_str()), ("place", place.as_str())];
+            self.translations.format(Text::OptionsFromWindowsItem, &parts)
+        };
+        let names: Vec<String> = found.iter().map(describe).collect();
+        let top = MARGIN + (LINE_HEIGHT * 2) + 6;
+        let bottom = PAGE_BOTTOM - BUTTON_HEIGHT - 8;
+        let list = self.add_list(Field::WindowsCommands, &names, (left, top, width, bottom - top));
+        send(list, LB_SETCURSEL, 0, 0);
+        self.add_button(Field::CopyCommand, Text::OptionsCopy, left, bottom + 8, 100);
     }
 
     fn create_address_box(&self) {
@@ -712,6 +772,7 @@ impl App {
                 let page = self.selected(Field::Pages).and_then(|index| PAGES.get(index));
                 if let Some((page, _)) = page {
                     self.options.page.set(*page);
+                    self.options.found.replace(None);
                     self.rebuild_later(Field::Pages);
                 }
             }
@@ -722,13 +783,25 @@ impl App {
                     draft.settings.commands.keys().nth(position).cloned()
                 };
                 self.options.command.replace(id);
+                self.options.found.replace(None);
                 self.rebuild_later(Field::Commands);
             }
             Field::Items | Field::Choices if notification == LBN_SELCHANGE => {
                 self.update_buttons();
             }
             Field::Choices if notification == LBN_DBLCLK => self.change_menu(Field::AddItem),
-            Field::Pages | Field::Commands | Field::Items | Field::Choices => {}
+            Field::WindowsCommands if notification == LBN_DBLCLK => self.copy_found_command(),
+            Field::CopyCommand => self.copy_found_command(),
+            Field::FromWindows => {
+                // There are thousands of places to look in.
+                let mailbox = Mailbox::new(self.options.window.get());
+                std::thread::spawn(move || mailbox.post(WM_FOUND, windows_menu::read()));
+            }
+            Field::Pages
+            | Field::Commands
+            | Field::Items
+            | Field::Choices
+            | Field::WindowsCommands => {}
             Field::Switch(switch) if notification == BN_CLICKED => {
                 let is_on = send(control, BM_GETCHECK, 0, 0) != 0;
                 self.change_switch(switch, is_on);
@@ -836,6 +909,7 @@ impl App {
                         Field::CommandName => command.name = line.clone(),
                         Field::CommandProgram => command.program = path,
                         Field::CommandArguments => command.arguments = arguments(),
+                        Field::CommandFiles => command.files = pattern::from_line(&line),
                         _ => {}
                     }
                 }
@@ -912,24 +986,51 @@ impl App {
     }
 
     fn add_custom_command(&self) {
-        let name = self.translations.get(Text::OptionsNewName).to_string();
+        let command = CustomCommand {
+            name: self.translations.get(Text::OptionsNewName).to_string(),
+            program: String::new(),
+            arguments: vec!["{paths}".to_string()],
+            files: Vec::new(),
+        };
+        self.start_command(command, MenuKind::File);
+    }
+
+    /// Copies the chosen command from Windows' own menus, to be changed.
+    fn copy_found_command(&self) {
+        let found = {
+            let found = self.options.found.borrow();
+            let chosen = self.selected(Field::WindowsCommands);
+            chosen.and_then(|index| found.as_ref()?.get(index).cloned())
+        };
+        if let Some(Found { command, kind }) = found {
+            self.start_command(command, kind);
+        }
+    }
+
+    fn show_found_commands(&self, found: Vec<Found>) {
+        // Another page may have been chosen since.
+        if self.options.page.get() == Page::Commands {
+            self.options.found.replace(Some(found));
+            self.rebuild_later(Field::WindowsCommands);
+        }
+    }
+
+    /// Adds a command to the draft, and shows its details.
+    fn start_command(&self, command: CustomCommand, kind: MenuKind) {
+        self.options.found.replace(None);
         {
             let mut draft = self.options.draft.borrow_mut();
-            let id = settings_edit::new_command_id(&name, &draft.settings);
-            let command = CustomCommand {
-                name,
-                program: String::new(),
-                arguments: vec!["{paths}".to_string()],
-            };
+            let id = settings_edit::new_command_id(&command.name, &draft.settings);
             draft.settings.commands.insert(id.clone(), command);
             self.options.command.replace(Some(id));
         }
         // It would otherwise seem to have no effect.
-        self.change_switch(Switch::InMenu(MenuKind::File), true);
+        self.change_switch(Switch::InMenu(kind), true);
         self.rebuild_later(Field::CommandName);
     }
 
     fn delete_custom_command(&self) {
+        self.options.found.replace(None);
         let Some(id) = self.options.command.take() else {
             return;
         };
@@ -989,6 +1090,7 @@ impl App {
             .find(|(_, command)| command.name.is_empty() || command.program.is_empty());
         if let Some((id, _)) = unfinished {
             self.options.command.replace(Some(id.clone()));
+            self.options.found.replace(None);
             self.show_page(Page::Commands);
             self.warn(self.translations.get(Text::OptionsCommandProblem));
             return;
@@ -1095,6 +1197,10 @@ unsafe extern "system" fn procedure(
         }
         WM_FILE_CHOSEN => {
             app.file_was_chosen(&receive::<String>(lparam));
+            HANDLED
+        }
+        WM_FOUND => {
+            app.show_found_commands(receive(lparam));
             HANDLED
         }
         WM_REBUILD => {

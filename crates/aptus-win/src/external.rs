@@ -6,7 +6,7 @@ use aptus_core::i18n::Text;
 use aptus_core::location::Location;
 use aptus_core::menu::{Action, Context, Handler, MenuItem};
 use aptus_core::programs::{self, Lookup, Program, Search};
-use aptus_core::settings::{Problem, Settings};
+use aptus_core::settings::{self, Problem, Settings};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -17,8 +17,8 @@ use windows::core::{w, PWSTR};
 use windows::Win32::Foundation::{NO_ERROR, POINT};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CLASSES_ROOT,
-    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY,
+    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER,
+    HKEY_LOCAL_MACHINE, KEY_READ, REG_ROUTINE_FLAGS, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY,
     RRF_SUBKEY_WOW6464KEY,
 };
 use windows::Win32::System::Threading::CREATE_NEW_CONSOLE;
@@ -86,40 +86,7 @@ impl Lookup for Computer {
     }
 
     fn registry(&self, key: &str, value: &str) -> Option<String> {
-        let (key, value) = (wide(key), wide(value));
-        // 32-bit programs have a separate part of the registry.
-        let views = [RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY];
-        let places = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
-            .into_iter()
-            .flat_map(|root| views.map(|view| (root, view)));
-        for (root, view) in places {
-            let mut buffer = [0u16; 1024];
-            let mut size = std::mem::size_of_val(&buffer) as u32;
-            // Windows expands any variables in the text, which makes it an
-            // ordinary one.  Asking for the kind with variables as well
-            // (`RRF_RT_REG_EXPAND_SZ`) would be refused, for every value.
-            let flags = RRF_RT_REG_SZ | view;
-            // SAFETY: the buffer is live and `size` is its length in bytes.
-            let result = unsafe {
-                RegGetValueW(
-                    root,
-                    pointer(&key),
-                    pointer(&value),
-                    flags,
-                    None,
-                    Some(buffer.as_mut_ptr() as *mut _),
-                    Some(&mut size),
-                )
-            };
-            if result == NO_ERROR {
-                let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(0);
-                let text = String::from_utf16_lossy(&buffer[..length]);
-                if !text.is_empty() {
-                    return Some(text);
-                }
-            }
-        }
-        None
+        text_in_registry(key, value)
     }
 
     fn exists(&self, path: &str) -> bool {
@@ -166,16 +133,75 @@ fn association(extension: &str, question: ASSOCSTR) -> Option<String> {
     Some(String::from_utf16_lossy(&buffer[..end])).filter(|text| !text.is_empty())
 }
 
-/// The names directly inside a registry key for all users and for this one.
-/// Windows combines the two in this part of the registry.
-fn subkeys(key: &str) -> Vec<String> {
+/// Reads a text from the registry, for this user or else for all users.
+pub fn text_in_registry(key: &str, value: &str) -> Option<String> {
+    // 32-bit programs have a separate part of the registry.
+    let views = [RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY];
+    let roots = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter();
+    let mut places = roots.flat_map(|root| views.map(|view| (root, view)));
+    places.find_map(|(root, view)| read_text(root, key, value, view))
+}
+
+/// Reads a text from the part of the registry about types of files.
+pub fn text_in_classes(key: &str, value: &str) -> Option<String> {
+    text_in_registry(&format!(r"{CLASSES}\{key}"), value)
+}
+
+/// Reads a text, unless it is empty.
+fn read_text(root: HKEY, key: &str, value: &str, view: REG_ROUTINE_FLAGS) -> Option<String> {
+    let (key, value) = (wide(key), wide(value));
+    let mut buffer = [0u16; 1024];
+    let mut size = std::mem::size_of_val(&buffer) as u32;
+    // Windows expands any variables in the text, which makes it an ordinary
+    // one.  Asking for the kind with variables as well (`RRF_RT_REG_EXPAND_SZ`)
+    // would be refused, for every value.
+    let flags = RRF_RT_REG_SZ | view;
+    // SAFETY: the buffer is live and `size` is its length in bytes.
+    let result = unsafe {
+        RegGetValueW(
+            root,
+            pointer(&key),
+            pointer(&value),
+            flags,
+            None,
+            Some(buffer.as_mut_ptr() as *mut _),
+            Some(&mut size),
+        )
+    };
+    if result != NO_ERROR {
+        return None;
+    }
+    let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(0);
+    (length > 0).then(|| String::from_utf16_lossy(&buffer[..length]))
+}
+
+/// Where types of files are registered, for this user and for all users.
+const CLASSES: &str = r"Software\Classes";
+
+/// The names directly inside a key of the part of the registry about types of
+/// files, for this user and for all users together.
+///
+/// Windows offers a combined view of the two, but what it combines depends on
+/// how it is used, so this looks in both places.
+pub fn subkeys(key: &str) -> Vec<String> {
+    let key = format!(r"{CLASSES}\{key}");
+    let mut names = Vec::new();
+    let mut known = HashSet::new();
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let found = subkeys_in(root, key.trim_end_matches('\\'));
+        // Upper and lower case are the same here.
+        names.extend(found.into_iter().filter(|name| known.insert(name.to_lowercase())));
+    }
+    names
+}
+
+fn subkeys_in(root: HKEY, key: &str) -> Vec<String> {
     let key = wide(key);
     let mut names = Vec::new();
     // SAFETY: the key is closed once, and the buffers are live.
     unsafe {
         let mut opened = HKEY::default();
-        if RegOpenKeyExW(HKEY_CLASSES_ROOT, pointer(&key), None, KEY_READ, &mut opened) != NO_ERROR
-        {
+        if RegOpenKeyExW(root, pointer(&key), None, KEY_READ, &mut opened) != NO_ERROR {
             return names;
         }
         for position in 0.. {
@@ -579,13 +605,20 @@ impl App {
                 let custom = self.external.settings.borrow().commands.get(&id).cloned();
                 if let Some(custom) = custom {
                     let folder = self.current_folder().unwrap_or_default();
-                    let arguments = custom.arguments_for(&folder, &self.selected_paths());
-                    self.launch(Launch {
-                        program: custom.program,
-                        arguments,
-                        folder,
-                        ..Launch::default()
-                    });
+                    for mut arguments in custom.starts(&folder, &self.selected_paths()) {
+                        let mut raw = String::new();
+                        if settings::is_cmd(&custom.program) {
+                            raw = settings::cmd_line(&arguments);
+                            arguments.clear();
+                        }
+                        self.launch(Launch {
+                            program: custom.program.clone(),
+                            arguments,
+                            raw,
+                            folder: folder.clone(),
+                            ..Launch::default()
+                        });
+                    }
                 }
             }
         }
