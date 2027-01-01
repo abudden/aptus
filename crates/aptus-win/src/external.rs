@@ -8,6 +8,7 @@ use aptus_core::menu::{Action, Context, Handler, MenuItem};
 use aptus_core::nodus_draw;
 use aptus_core::programs::{self, Lookup, Program, Search};
 use aptus_core::settings::{self, Problem, Settings};
+use aptus_core::system::System;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -622,6 +623,7 @@ impl App {
             left: left.as_ref(),
             is_available: &|program| self.external.is_available(program),
             is_on_phone: self.is_on_phone(),
+            system: System::Windows,
         }
         .menu()
     }

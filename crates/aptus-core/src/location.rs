@@ -16,7 +16,9 @@ const THIS_PC: &str = "this-pc:";
 pub enum Location {
     /// The list of drives.
     ThisPc,
-    /// A folder, in the standard form made by [`crate::windows_path`].
+    /// A folder, in the standard form made by [`crate::windows_path`] or
+    /// [`crate::linux_path`].  The two cannot be confused, as only those on
+    /// Linux start with `/`, and each follows the rules of its own system.
     Path(String),
     /// A phone, or something on one, in the form described in [`crate::phone`].
     Phone(String),
@@ -50,6 +52,20 @@ impl Location {
         }
     }
 
+    /// Whether this is a path on Linux, where names are separated by `/` and
+    /// capital letters matter.
+    fn is_linux(&self) -> bool {
+        self.as_path().is_some_and(|path| path.starts_with('/'))
+    }
+
+    fn separator(&self) -> char {
+        if self.is_linux() {
+            '/'
+        } else {
+            '\\'
+        }
+    }
+
     /// The place one level up, or `None` at the very top.
     pub fn parent(&self) -> Option<Location> {
         let path = match self {
@@ -63,8 +79,12 @@ impl Location {
         if is_top(path) {
             return Some(Location::ThisPc);
         }
-        let end = path.rfind('\\')?;
+        let end = path.rfind(self.separator())?;
         let parent = &path[..end];
+        if self.is_linux() && parent.is_empty() {
+            // The top keeps its separator, which is all that it has.
+            return Some(Location::path("/"));
+        }
         // The top of a drive keeps its separator: `C:\`, not `C:`.
         let is_drive = (parent.len() == 2) && parent.ends_with(':');
         Some(Location::Path(if is_drive { format!("{parent}\\") } else { parent.to_string() }))
@@ -89,8 +109,15 @@ impl Location {
             // The "names" inside This PC are the drives' and phones' own.
             Location::ThisPc => Location::from_text(name),
             Location::Phone(place) => Location::Phone(format!("{place}\\{name}")),
-            Location::Path(path) if path.ends_with('\\') => Location::Path(format!("{path}{name}")),
-            Location::Path(path) => Location::Path(format!("{path}\\{name}")),
+            Location::Path(path) => {
+                // The top of a drive already ends with one.
+                let separator = self.separator();
+                if path.ends_with(separator) {
+                    Location::Path(format!("{path}{name}"))
+                } else {
+                    Location::Path(format!("{path}{separator}{name}"))
+                }
+            }
         }
     }
 
@@ -103,18 +130,28 @@ impl Location {
             Location::Path(path) if is_top(path) => return Some(path),
             Location::Path(path) => path,
         };
-        path.rsplit('\\').next()
+        path.rsplit(self.separator()).next()
     }
 
-    /// The drive letter in upper case, or `None` for network paths.
+    /// The drive letter in upper case, or `None` for network paths and on
+    /// Linux.
     pub fn drive_letter(&self) -> Option<char> {
+        if self.is_linux() {
+            return None;
+        }
         let mut letters = self.as_path()?.chars();
         let letter = letters.next()?;
         (letters.next() == Some(':')).then_some(letter.to_ascii_uppercase())
     }
 
     /// The drive, network share or phone, used to keep slow ones apart.
+    ///
+    /// On Linux the path does not say which drive it is on, so this is the same
+    /// for every path, and the front end has to find out.
     pub fn root(&self) -> String {
+        if self.is_linux() {
+            return "/".to_string();
+        }
         let path = self.text();
         let parts = if path.starts_with(r"\\") { 4 } else { 1 };
         path.split('\\').take(parts).collect::<Vec<_>>().join("\\").to_lowercase()
@@ -134,7 +171,7 @@ impl Location {
             return None;
         }
         // Rebuild the path from the names below the renamed folder.
-        let below: Vec<&str> = self.text().rsplit('\\').take(depth).collect();
+        let below: Vec<&str> = self.text().rsplit(self.separator()).take(depth).collect();
         Some(below.into_iter().rev().fold(to.clone(), |place, name| place.child(name)))
     }
 
@@ -146,13 +183,23 @@ impl Location {
         }
     }
 
+    /// The letters that decide whether two places are the same.
     fn folded(&self) -> impl Iterator<Item = char> + '_ {
-        self.text().chars().flat_map(char::to_lowercase)
+        let is_exact = self.is_linux();
+        self.text().chars().flat_map(move |letter| {
+            let exact = is_exact.then_some(letter);
+            let lower = (!is_exact).then(|| letter.to_lowercase());
+            exact.into_iter().chain(lower.into_iter().flatten())
+        })
     }
 }
 
-/// Whether a path is the top of a drive (`C:\`) or a share (`\\server\share`).
+/// Whether a path is the top of a drive (`C:\`) or a share (`\\server\share`),
+/// or `/`.
 fn is_top(path: &str) -> bool {
+    if path.starts_with('/') {
+        return path.len() == 1;
+    }
     match path.strip_prefix(r"\\") {
         Some(rest) => rest.matches('\\').count() <= 1,
         None => path.len() <= 3,
@@ -201,6 +248,33 @@ impl<'de> Deserialize<'de> for Location {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_paths() {
+        let place = Location::path("/home/me/Work");
+        assert_eq!(place.name(), Some("Work"));
+        assert_eq!(
+            place.ancestors(),
+            [
+                Location::path("/home/me"),
+                Location::path("/home"),
+                Location::path("/"),
+                Location::ThisPc
+            ]
+        );
+        assert_eq!(Location::path("/").child("home"), Location::path("/home"));
+        assert_eq!(Location::path("/").name(), Some("/"));
+        assert!(Location::path("/").is_whole_device() && (!place.is_whole_device()));
+        // Capital letters matter, and `\` and `:` are ordinary letters.
+        assert_ne!(place, Location::path("/home/me/work"));
+        assert_eq!(place.child(r"a\b").name(), Some(r"a\b"));
+        assert_eq!(place.child(r"a\b").parent(), Some(place.clone()));
+        assert_eq!(Location::path("/:x").drive_letter(), None);
+        assert!(place.is_within(&Location::path("/home")));
+        assert!(!Location::path("/home2").is_within(&Location::path("/home")));
+        let moved = place.relocated(&Location::path("/home/me"), &Location::path("/home/you"));
+        assert_eq!(moved, Some(Location::path("/home/you/Work")));
+    }
 
     fn at(path: &str) -> Location {
         Location::path(path)

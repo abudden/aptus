@@ -5,10 +5,15 @@
 //! that a translation is a new file rather than a code change.
 
 use crate::command::Command;
+use crate::system::System;
 use std::collections::HashMap;
 
 /// The UK English text built into the program.
 const EN_GB: &str = include_str!("../locales/en-GB.lang");
+
+/// What the keys start with for wording that only applies on Linux.  It takes
+/// the place of the usual wording there.
+const LINUX: &str = "linux.";
 
 /// Defines the identifiers together with their keys in the language files, so
 /// that the two lists cannot drift apart.
@@ -189,9 +194,17 @@ pub struct Translations {
 }
 
 impl Translations {
-    /// Loads the built-in UK English text.
-    pub fn uk_english() -> Translations {
-        Translations { entries: parse(EN_GB) }
+    /// Loads the built-in UK English text, as worded for a system.
+    pub fn uk_english(system: System) -> Translations {
+        let mut entries = parse(EN_GB);
+        let special =
+            entries.iter().filter_map(|(key, text)| Some((key.strip_prefix(LINUX)?, *text)));
+        let special: Vec<(&str, &str)> = special.collect();
+        entries.retain(|key, _| !key.starts_with(LINUX));
+        if system == System::Linux {
+            entries.extend(special);
+        }
+        Translations { entries }
     }
 
     /// Returns the text, or its key if missing, so that gaps are visible
@@ -234,7 +247,14 @@ mod tests {
 
     #[test]
     fn uk_english_is_complete_and_has_nothing_unused() {
-        let translations = Translations::uk_english();
+        for system in [System::Windows, System::Linux] {
+            // Special wording under a key that does not exist would make the
+            // number of entries differ.
+            check_entries(&Translations::uk_english(system));
+        }
+    }
+
+    fn check_entries(translations: &Translations) {
         for text in Text::ALL {
             assert!(translations.entries.contains_key(text.key()), "missing {}", text.key());
         }
@@ -246,8 +266,16 @@ mod tests {
     }
 
     #[test]
+    fn some_wording_depends_on_the_system() {
+        let name = |system| Translations::uk_english(system).command(Command::OpenInExplorer);
+        assert_eq!(name(System::Windows), "Open in Explorer");
+        assert_eq!(name(System::Linux), "Open in file manager");
+    }
+
+    #[test]
     fn placeholders_are_replaced() {
-        let text = Translations::uk_english().format(Text::StatusItems, &[("count", "1,234")]);
+        let text = Translations::uk_english(System::Windows)
+            .format(Text::StatusItems, &[("count", "1,234")]);
         assert_eq!(text, "1,234 items");
     }
 }

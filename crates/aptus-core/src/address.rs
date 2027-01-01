@@ -1,6 +1,7 @@
 //! Understanding what is typed in the address box: a path, or a command.
 
 use crate::file_list::Entry;
+use crate::system::System;
 
 /// Text that starts with this is always a command.
 const FORCES_COMMAND: char = '>';
@@ -10,7 +11,8 @@ pub fn forced_command(typed: &str) -> Option<&str> {
     typed.trim().strip_prefix(FORCES_COMMAND).map(str::trim)
 }
 
-/// Whether the text is a path that does not depend on the current folder.
+/// Whether the text is a Windows path that does not depend on the current
+/// folder.  For Linux, see [`crate::linux_path::is_absolute`].
 pub fn is_absolute(typed: &str) -> bool {
     let text = typed.trim().trim_start_matches('"');
     let has_drive = matches!(text.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
@@ -30,8 +32,8 @@ pub fn split_command(command: &str) -> (&str, &str) {
 
 /// Splits a path being typed into the folder and the start of a name.  The
 /// folder keeps its separator, and is empty if there is none.
-pub fn split_path(typed: &str) -> (&str, &str) {
-    match typed.rfind(['\\', '/']) {
+pub fn split_path(typed: &str, system: System) -> (&str, &str) {
+    match typed.rfind(|letter| system.is_separator(letter)) {
         Some(position) => typed.split_at(position + 1),
         None => ("", typed),
     }
@@ -49,12 +51,17 @@ pub struct Completion {
 ///
 /// Folders are preferred, and files are only considered if no folder matches.
 /// If one folder matches, a separator is added so that typing can continue.
+/// On Linux, names with the same capital letters as the text come first.
 /// Returns `None` if nothing matches.
-pub fn complete(typed: &str, entries: &[Entry]) -> Option<Completion> {
-    let (folder, partial) = split_path(typed);
+pub fn complete(typed: &str, entries: &[Entry], system: System) -> Option<Completion> {
+    let (folder, partial) = split_path(typed, system);
     let wanted = partial.to_lowercase();
     let starts = |entry: &&Entry| entry.name.to_lowercase().starts_with(&wanted);
-    let matching: Vec<&Entry> = entries.iter().filter(starts).collect();
+    let mut matching: Vec<&Entry> = entries.iter().filter(starts).collect();
+    let is_exact = |entry: &&Entry| entry.name.starts_with(partial);
+    if (system == System::Linux) && matching.iter().any(is_exact) {
+        matching.retain(is_exact);
+    }
     let choose = |is_folder: bool, hidden: bool| -> Vec<&Entry> {
         let is_wanted =
             |entry: &&&Entry| (entry.is_folder == is_folder) && (entry.hidden == hidden);
@@ -69,9 +76,9 @@ pub fn complete(typed: &str, entries: &[Entry]) -> Option<Completion> {
     let names: Vec<&str> = chosen.iter().map(|entry| entry.name.as_str()).collect();
     let mut text = format!("{folder}{}", common_start(&names));
     if (chosen.len() == 1) && chosen[0].is_folder {
-        // Use whichever separator the user is typing.
+        // On Windows, use whichever separator the user is typing.
         let uses_slash = folder.contains('/') && (!folder.contains('\\'));
-        text.push(if uses_slash { '/' } else { '\\' });
+        text.push(if uses_slash { '/' } else { system.separator() });
     }
     let choices = if chosen.len() > 1 {
         names.iter().map(|name| name.to_string()).collect()
@@ -119,7 +126,7 @@ mod tests {
     }
 
     fn text(typed: &str) -> Option<String> {
-        complete(typed, &entries()).map(|completion| completion.text)
+        complete(typed, &entries(), System::Windows).map(|completion| completion.text)
     }
 
     #[test]
@@ -138,9 +145,22 @@ mod tests {
 
     #[test]
     fn choices_are_listed() {
-        let completion = complete(r"C:\d", &entries()).unwrap();
+        let completion = complete(r"C:\d", &entries(), System::Windows).unwrap();
         assert_eq!(completion.text, r"C:\Do");
         assert_eq!(completion.choices, ["Documents", "Downloads"]);
+    }
+
+    #[test]
+    fn capital_letters_matter_on_linux_if_they_can() {
+        let named = |name: &str| Entry { name: name.to_string(), ..Entry::default() };
+        let folder = |name: &str| Entry { is_folder: true, ..named(name) };
+        let entries = [folder("Work"), folder("work"), named(r"a\b.txt"), folder("Music")];
+        let text = |typed: &str| complete(typed, &entries, System::Linux).map(|found| found.text);
+        assert_eq!(text("/w").as_deref(), Some("/work/"));
+        assert_eq!(text("/W").as_deref(), Some("/Work/"));
+        assert_eq!(text("~/m").as_deref(), Some("~/Music/"));
+        assert_eq!(text("m").as_deref(), Some("Music/"));
+        assert_eq!(text(r"/a\").as_deref(), Some(r"/a\b.txt"));
     }
 
     #[test]

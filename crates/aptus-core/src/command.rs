@@ -1,6 +1,7 @@
 //! Everything the user can ask for, whether by menu, button or keyboard.
 
 use crate::programs::Program;
+use crate::system::System;
 
 /// Defines the commands with their identifiers and default shortcuts.
 macro_rules! define_commands {
@@ -150,6 +151,37 @@ impl Command {
                 | Command::OpenInExplorer
         );
         is_direct || self.program().is_some()
+    }
+
+    /// Whether a system has the command.
+    ///
+    /// On Linux some would make no sense, and others have yet to be written.
+    pub fn exists_on(self, system: System) -> bool {
+        use Command::*;
+        let depends_on_windows = matches!(
+            self,
+            ShowMoreOptions
+                | SendToBluetooth
+                | NewShortcut
+                | CmderHere
+                | CygwinHere
+                | PowerShellHere
+        );
+        let is_unwritten = matches!(
+            self,
+            SplitView
+                | OtherSide
+                | ViewDetails
+                | ViewLargeIcons
+                | GroupByNone
+                | GroupByType
+                | Filter
+                | Options
+        );
+        match system {
+            System::Windows => true,
+            System::Linux => !(depends_on_windows || is_unwritten),
+        }
     }
 
     pub fn from_id(id: &str) -> Option<Command> {

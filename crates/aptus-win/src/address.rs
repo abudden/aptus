@@ -8,6 +8,7 @@ use aptus_core::address::{self, Completion};
 use aptus_core::file_list::Entry;
 use aptus_core::i18n::Text;
 use aptus_core::location::Location;
+use aptus_core::system::System;
 use aptus_core::{phone, windows_path};
 use std::path::{Path, PathBuf};
 use windows::core::w;
@@ -254,7 +255,7 @@ impl App {
         if address::forced_command(&typed).is_some() {
             return;
         }
-        let (folder, partial) = address::split_path(&typed);
+        let (folder, partial) = address::split_path(&typed, System::Windows);
         if folder.is_empty() && address::is_absolute(partial) {
             // Just a drive, so there is nothing to look up.
             self.set_address_text(&format!("{}\\", typed.trim()));
@@ -274,7 +275,7 @@ impl App {
         if (!has_focus) || (win::text_of_control(self.address.get()) != typed) {
             return;
         }
-        match address::complete(typed, entries) {
+        match address::complete(typed, entries, System::Windows) {
             None => self.mention(self.translations.get(Text::StatusNoMatches).to_string()),
             Some(Completion { text, choices }) => {
                 self.set_address_text(&text);

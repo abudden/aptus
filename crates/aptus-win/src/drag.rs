@@ -419,7 +419,7 @@ impl App {
         let folder = self.folder_at(&spot?)?;
         let is_down = |key: MODIFIERKEYS_FLAGS| (keys.0 & key.0) != 0;
         let items = self.dragging.items.borrow();
-        drop_effect(&items, &folder, is_down(MK_CONTROL), is_down(MK_SHIFT))
+        drop_effect(&items, &folder, is_down(MK_CONTROL), is_down(MK_SHIFT), &Location::root)
     }
 
     fn drag_ended(&self) {

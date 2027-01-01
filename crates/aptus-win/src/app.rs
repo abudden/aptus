@@ -14,6 +14,7 @@ use aptus_core::listings::{Failure, Listings};
 use aptus_core::location::Location;
 use aptus_core::session::{Session, Step, Tab, View};
 use aptus_core::state::{Layout, State, WindowPlacement};
+use aptus_core::system::System;
 use aptus_core::tree::NodeState;
 use aptus_core::windows_path;
 use std::cell::{Cell, RefCell};
@@ -241,7 +242,7 @@ impl App {
             operations: Operations::default(),
             dragging: Dragging::default(),
             cut: RefCell::default(),
-            translations: Translations::uk_english(),
+            translations: Translations::uk_english(System::Windows),
             types: TypeCache::default(),
             icons: RefCell::default(),
             theme: RefCell::new(Rc::new(Theme::new(state.layout.dark))),

@@ -5,6 +5,7 @@
 //! separated by tabs, which Windows does not allow in names.
 
 use crate::location::Location;
+use crate::system::System;
 
 /// A path before and after an operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,12 +241,14 @@ pub enum Effect {
 /// Chooses what a drop does, following Windows' own rules: move within a
 /// drive, copy between drives, with Ctrl to copy and Shift to move.
 ///
-/// Returns `None` if it makes no sense, such as a folder into itself.
+/// `drive` says which drive something is on.  Returns `None` if it makes no
+/// sense, such as a folder into itself.
 pub fn drop_effect(
     items: &[Location],
     folder: &Location,
     control: bool,
     shift: bool,
+    drive: &dyn Fn(&Location) -> String,
 ) -> Option<Effect> {
     let is_from_phone = items.iter().any(Location::is_on_phone);
     if items.is_empty() || (*folder == Location::ThisPc) {
@@ -259,7 +262,7 @@ pub fn drop_effect(
     if items.iter().any(|item| folder.is_within(item)) {
         return None;
     }
-    let is_same_drive = items.iter().all(|item| item.root() == folder.root());
+    let is_same_drive = items.iter().all(|item| drive(item) == drive(folder));
     let effect = match (control, shift) {
         (true, false) => Effect::Copy,
         (false, true) => Effect::Move,
@@ -283,9 +286,20 @@ pub enum BadName {
 
 /// Checks a name typed by the user.  Windows itself refuses the few reserved
 /// names, such as `CON`, that are not checked here.
-pub fn check_name(name: &str) -> Result<(), BadName> {
+pub fn check_name(name: &str, system: System) -> Result<(), BadName> {
     if name.trim().is_empty() {
         return Err(BadName::Empty);
+    }
+    if system == System::Linux {
+        // Linux would also allow new lines and the like, but they are only ever
+        // pasted by mistake.
+        let is_bad = |letter: &char| (*letter == '/') || letter.is_control();
+        return match name.chars().find(is_bad) {
+            Some(letter) => Err(BadName::Letter(letter)),
+            // These mean this folder, and the one above.
+            None if matches!(name, "." | "..") => Err(BadName::Ending),
+            None => Ok(()),
+        };
     }
     let is_bad = |letter: &char| (*letter < ' ') || r#"\/:*?"<>|"#.contains(*letter);
     if let Some(letter) = name.chars().find(is_bad) {
@@ -325,7 +339,7 @@ mod tests {
         let (file, photo) = (Location::path(r"C:\a.txt"), Location::from_text(r"phone:P\S\a.jpg"));
         let (disk, storage) = (Location::path(r"C:\b"), Location::from_text(r"phone:P\S"));
         let effect = |item: &Location, folder: &Location, shift: bool| {
-            drop_effect(std::slice::from_ref(item), folder, false, shift)
+            drop_effect(std::slice::from_ref(item), folder, false, shift, &Location::root)
         };
         assert_eq!(effect(&file, &storage, true), Some(Effect::Copy));
         assert_eq!(effect(&photo, &disk, true), Some(Effect::Copy));
@@ -417,7 +431,7 @@ mod tests {
         let at = |path: &str| Location::path(path);
         let items = [at(r"C:\a\file"), at(r"C:\a\folder")];
         let effect = |folder: &str, control: bool, shift: bool| {
-            drop_effect(&items, &at(folder), control, shift)
+            drop_effect(&items, &at(folder), control, shift, &Location::root)
         };
         assert_eq!(effect(r"C:\b", false, false), Some(Effect::Move));
         assert_eq!(effect(r"H:\b", false, false), Some(Effect::Copy));
@@ -429,16 +443,22 @@ mod tests {
         // A folder into itself, or into something inside it.
         assert_eq!(effect(r"C:\a\folder", true, false), None);
         assert_eq!(effect(r"C:\a\folder\inside", false, false), None);
-        assert_eq!(drop_effect(&items, &Location::ThisPc, false, false), None);
+        assert_eq!(drop_effect(&items, &Location::ThisPc, false, false, &Location::root), None);
     }
 
     #[test]
     fn names() {
+        let check_name = |name: &str| super::check_name(name, System::Windows);
         assert_eq!(check_name("file.txt"), Ok(()));
         assert_eq!(check_name(".gitignore"), Ok(()));
         assert_eq!(check_name(" "), Err(BadName::Empty));
         assert_eq!(check_name("a/b"), Err(BadName::Letter('/')));
         assert_eq!(check_name("a."), Err(BadName::Ending));
+        let check_name = |name: &str| super::check_name(name, System::Linux);
+        assert_eq!(check_name("What? a:b."), Ok(()));
+        assert_eq!(check_name("a/b"), Err(BadName::Letter('/')));
+        assert_eq!(check_name("a\nb"), Err(BadName::Letter('\n')));
+        assert_eq!(check_name(".."), Err(BadName::Ending));
         assert_eq!(numbered_name("New.txt", 1, false), "New.txt");
         assert_eq!(numbered_name("New.txt", 2, false), "New (2).txt");
         assert_eq!(numbered_name("v1.2", 3, true), "v1.2 (3)");

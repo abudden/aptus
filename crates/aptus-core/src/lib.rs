@@ -1,7 +1,7 @@
 //! Platform-independent logic for Aptus Explorer.
 //!
 //! Nothing in this crate may depend on Windows, so that all of it can be
-//! tested on Linux and reused by a future Linux front end.
+//! tested on Linux and shared by the front ends for Windows and Linux.
 
 pub mod address;
 pub mod archive;
@@ -11,6 +11,7 @@ pub mod file_list;
 pub mod format;
 pub mod helper_protocol;
 pub mod i18n;
+pub mod linux_path;
 pub mod listings;
 pub mod location;
 pub mod menu;
@@ -24,6 +25,7 @@ pub mod settings;
 pub mod settings_edit;
 pub mod state;
 pub mod store;
+pub mod system;
 pub mod tab_rows;
 pub mod timing;
 pub mod tree;

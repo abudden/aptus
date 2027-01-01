@@ -4,6 +4,7 @@
 //! which Aptus keeps away from its main process.
 
 use aptus_core::i18n::{Text, Translations};
+use aptus_core::system::System;
 use std::os::windows::process::CommandExt;
 use windows::core::PWSTR;
 use windows::Win32::Foundation::HWND;
@@ -19,7 +20,7 @@ const LONGEST: usize = 4096;
 
 /// Shows the window over `owner`, and prints the path chosen, if any.
 pub fn run(owner: Option<&String>) {
-    let translations = Translations::uk_english();
+    let translations = Translations::uk_english(System::Windows);
     // Each choice is a name and a pattern, and an empty text ends the list.
     let programs = translations.get(Text::ChooserPrograms);
     let all = translations.get(Text::ChooserAll);

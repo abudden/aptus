@@ -153,10 +153,14 @@ impl FileList {
         }
     }
 
-    /// The row showing a name, ignoring case.
+    /// The row showing a name.  One that differs only in capital letters will
+    /// do if there is no other, as Windows treats them as the same.
     pub fn row_of(&self, name: &str) -> Option<usize> {
-        (0..self.rows.len())
-            .find(|row| self.entry_at(*row).is_some_and(|entry| same_name(&entry.name, name)))
+        let find = |is_wanted: &dyn Fn(&str) -> bool| {
+            (0..self.rows.len())
+                .find(|row| self.entry_at(*row).is_some_and(|entry| is_wanted(&entry.name)))
+        };
+        find(&|other| other == name).or_else(|| find(&|other| same_name(other, name)))
     }
 
     /// The next row whose name starts with some text, going round at the end.
@@ -312,6 +316,15 @@ pub fn synthetic_entries(count: usize) -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_names_are_found_first() {
+        let named = |name: &str| Entry { name: name.to_string(), ..Entry::default() };
+        let list = FileList::new(vec![named("A"), named("a")], &Arrangement::default());
+        assert_eq!((list.row_of("A"), list.row_of("a")), (Some(0), Some(1)));
+        let list = FileList::new(vec![named("A")], &Arrangement::default());
+        assert_eq!(list.row_of("a"), Some(0));
+    }
 
     fn entry(name: &str, is_folder: bool) -> Entry {
         Entry { name: name.to_string(), is_folder, size: 0, modified: None, hidden: false }

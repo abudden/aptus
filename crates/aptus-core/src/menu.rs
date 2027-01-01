@@ -7,6 +7,7 @@ use crate::location::Location;
 use crate::nodus_draw;
 use crate::programs::Program;
 use crate::settings::Settings;
+use crate::system::System;
 
 /// What choosing a menu item does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +48,26 @@ fn groups(groups: Vec<Vec<MenuItem>>) -> Vec<MenuItem> {
     items
 }
 
+/// Leaves out the commands that a system does not have, and any submenus and
+/// separators that are then of no use.
+fn for_system(items: Vec<MenuItem>, system: System) -> Vec<MenuItem> {
+    let keep = |item: MenuItem| match item {
+        MenuItem::Command(command) | MenuItem::Named(_, Action::Command(command))
+            if !command.exists_on(system) =>
+        {
+            None
+        }
+        MenuItem::Submenu(text, items) => {
+            let items = for_system(items, system);
+            (!items.is_empty()).then_some(MenuItem::Submenu(text, items))
+        }
+        item => Some(item),
+    };
+    let items: Vec<MenuItem> = items.into_iter().filter_map(keep).collect();
+    let parts = items.split(|item| *item == MenuItem::Separator);
+    groups(parts.map(<[MenuItem]>::to_vec).collect())
+}
+
 fn sort_by() -> MenuItem {
     use Command::*;
     MenuItem::Submenu(
@@ -83,13 +104,17 @@ const HERE: &[Command] = &[
 pub fn menu_bar(
     is_available: &dyn Fn(Program) -> bool,
     favourites: &[(String, Location)],
+    system: System,
 ) -> Vec<(Text, Vec<MenuItem>)> {
     use Command::*;
     let go = |(name, place): &(String, Location)| {
         MenuItem::Named(name.clone(), Action::Go(place.clone()))
     };
     let here = HERE.iter().copied().filter(|command| command.program().is_none_or(is_available));
-    vec![
+    // Until there is an Options window on every system, the settings have to be
+    // edited as text there.
+    let settings = if Options.exists_on(system) { Options } else { EditSettings };
+    let bar = vec![
         (
             Text::MenuFile,
             groups(vec![
@@ -132,10 +157,11 @@ pub fn menu_bar(
         ),
         (
             Text::MenuTools,
-            groups(vec![commands(&here.collect::<Vec<_>>()), commands(&[Options, CheckPrograms])]),
+            groups(vec![commands(&here.collect::<Vec<_>>()), commands(&[settings, CheckPrograms])]),
         ),
         (Text::MenuHelp, commands(&[ShowShortcuts, About])),
-    ]
+    ];
+    bar.into_iter().map(|(text, items)| (text, for_system(items, system))).collect()
 }
 
 /// The menu for a tab.
@@ -283,6 +309,7 @@ pub struct Context<'a> {
     pub is_available: &'a dyn Fn(Program) -> bool,
     /// Whether this is on a phone, where many commands cannot work.
     pub is_on_phone: bool,
+    pub system: System,
 }
 
 impl Context<'_> {
@@ -306,7 +333,7 @@ impl Context<'_> {
                 group.push(item);
             }
         }
-        groups(result)
+        for_system(groups(result), self.system)
     }
 
     fn item(&self, id: &str) -> Option<MenuItem> {
@@ -471,6 +498,33 @@ mod tests {
         assert_eq!(items, expected);
     }
 
+    #[test]
+    fn linux_leaves_out_what_it_lacks() {
+        use Command::*;
+        let separator = MenuItem::Separator;
+        let command = MenuItem::Command;
+        let items = vec![
+            command(ShowMoreOptions),
+            separator.clone(),
+            view(),
+            group_by(),
+            separator.clone(),
+            command(Copy),
+            separator.clone(),
+            MenuItem::Submenu(Text::MenuView, commands(&[ViewDetails, Up])),
+        ];
+        let expected =
+            [command(Copy), separator, MenuItem::Submenu(Text::MenuView, commands(&[Up]))];
+        assert_eq!(for_system(items.clone(), System::Linux), expected);
+        assert_eq!(for_system(items.clone(), System::Windows), items);
+        let has = |system: System, wanted: Command| {
+            let bar = menu_bar(&|_| true, &[], system);
+            bar.iter().any(|(_, items)| items.contains(&MenuItem::Command(wanted)))
+        };
+        assert!(has(System::Linux, EditSettings) && (!has(System::Linux, Options)));
+        assert!(has(System::Windows, Options) && (!has(System::Windows, EditSettings)));
+    }
+
     struct Example {
         items: Vec<(Location, bool)>,
         left: Option<Location>,
@@ -514,7 +568,7 @@ mod tests {
                 items.iter().map(name).collect()
             }
             let context = Context {
-                translations: &Translations::uk_english(),
+                translations: &Translations::uk_english(System::Windows),
                 settings: &self.settings,
                 items: &self.items,
                 handlers: &self.handlers,
@@ -524,6 +578,7 @@ mod tests {
                 left: self.left.as_ref(),
                 is_available: &|program| !self.missing.contains(&program),
                 is_on_phone: self.is_on_phone,
+                system: System::Windows,
             };
             names(&context.menu())
         }
