@@ -1,0 +1,25 @@
+[package]
+name = "aptus-linux"
+description = "Linux front end for Aptus Explorer, using Qt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "aptus-linux"
+path = "src/main.rs"
+
+[dependencies]
+aptus-core = { path = "../aptus-core" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Joins the Rust and C++ parts, checking that both sides agree.
+cxx = "1"
+# Safe access to the parts of Linux that Rust's own library lacks.
+rustix = { version = "1", features = ["fs", "process", "event", "time", "param"] }
+
+[target.'cfg(target_os = "linux")'.build-dependencies]
+cxx-build = "1"
+# Finds Qt.
+pkg-config = "0.3"

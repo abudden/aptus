@@ -39,3 +39,23 @@ services:
       args:
         RUST_IMAGE: ${RUST_IMAGE:-rust:1-trixie}
     command: ["scripts/inside/ui-test.sh"]
+
+  linux-build:
+    <<: *common
+    image: aptus-linux
+    build:
+      context: docker
+      target: linux
+      args:
+        LINUX_RUST_IMAGE: ${LINUX_RUST_IMAGE:-rust:1-bookworm}
+    command: ["scripts/inside/build-linux.sh"]
+
+  linux-ui-test:
+    <<: *common
+    image: aptus-linux
+    build:
+      context: docker
+      target: linux
+      args:
+        LINUX_RUST_IMAGE: ${LINUX_RUST_IMAGE:-rust:1-bookworm}
+    command: ["scripts/inside/ui-test-linux.sh"]

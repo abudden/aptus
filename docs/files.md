@@ -1,6 +1,6 @@
 # Files kept by Aptus
 
-Aptus keeps its files next to `aptus.exe` and nowhere else.  It does not use the registry.
+Aptus keeps its files next to `aptus.exe` and nowhere else.  It does not use the registry.  On Linux, they are in `~/.config/aptus` if Aptus may not write to its own folder.
 
 ## `aptus.toml`
 

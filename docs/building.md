@@ -5,12 +5,14 @@ You need Git, bash, Docker and Docker Compose.  Everything else is downloaded in
 | Command | What it does |
 | --- | --- |
 | `scripts/build.sh` | Builds `dist/aptus.exe` for 64-bit Windows |
+| `scripts/build-linux.sh` | Builds `dist/aptus` for 64-bit Linux |
 | `scripts/test.sh` | Runs the tests of the portable core on Linux |
 | `scripts/ui-test.sh` | Runs `dist/aptus.exe` under Wine on a virtual screen and makes it check itself.  Run `scripts/build.sh` first |
+| `scripts/ui-test-linux.sh` | Makes `dist/aptus` check itself, without a screen.  Run `scripts/build-linux.sh` first |
 
 The first run takes several minutes, because it downloads the Rust image.  Later runs reuse the downloads and compiled code in the `target` folder, which can be deleted at any time.
 
-To use a different Rust image, such as one from a local mirror, set `RUST_IMAGE` before running a script.
+To use a different Rust image, such as one from a local mirror, set `RUST_IMAGE` before running a script, or `LINUX_RUST_IMAGE` for the Linux version.
 
 ## Version numbers
 
@@ -24,6 +26,20 @@ git push origin v0.2.0
 ```
 
 A clone that was made before the tag needs `git fetch --tags`.
+
+## Building for Linux without Docker
+
+Install Rust, a C++ compiler and the files for developing with Qt 6, and then use Cargo:
+
+```bash
+sudo apt install g++ pkg-config qt6-base-dev
+```
+
+```bash
+cargo build --release --locked --package aptus-linux
+```
+
+The result is `target/release/aptus-linux`.  It only works on systems with at least the same versions of Qt and the C library.  That is why the script uses Debian 12, the oldest supported.
 
 ## Building on Windows
 
@@ -80,4 +96,5 @@ A program built in this way uses Microsoft's compiler tools, while the scripts u
 
 - **Core tests:** tabs, history, the directory tree, saving, unavailable drives, sorting, formatting, translations and the messages exchanged with the helper process.
 - **UI test:** operates the real window through its commands and checks the results, using `aptus.exe --self-test`.  The same option works on Windows.  It checks that things work, not how fast they are.
+- **Linux UI test:** does the same for the Linux version, with `aptus --self-test`.  It needs no screen.
 - **By hand, on Windows:** anything involving shell extensions, dark scroll bars and menus, network drives, or speed.  See the checklist in [prototype.md](prototype.md).

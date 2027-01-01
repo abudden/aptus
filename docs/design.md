@@ -20,14 +20,33 @@ Status: Rust is agreed with the owner, and the [M0 prototype](prototype.md) has 
 
 If the prototype misses the speed targets or either limitation proves unworkable, the first fallback is to draw the affected control ourselves.  The second is to move the front end to Slint, which would also cover Linux.
 
+### The Linux version
+
+**Chosen by the owner:** Qt 6 Widgets, called from Rust through the `cxx` library.  The desktops that matter most are Gnome, Xfce, Cinnamon and MATE.
+
+| Option | For | Against |
+| --- | --- | --- |
+| **Qt 6 Widgets** (chosen) | Quick lists and trees made for this purpose; drag and drop, clipboard and file types work on every desktop; looks the same on all of them | Written in C++, so a layer of it is needed; its library must be installed |
+| GTK 4 | The usual choice for Gnome, with good Rust support | Follows Gnome's ideas of how programs should look, which suit dense lists poorly |
+| Slint or egui | No C++ | The same missing parts as in the table above |
+
+**What follows:**
+
+- The C++ part draws the window and reports what the user does.  It decides nothing: `app.rs` keeps all the state and is written in Rust.  Each side checks the other's types when compiling (`bridge.rs`).
+- Everything that happens is one `Event`, handled one at a time.  Anything that Qt reports in the meantime waits, so nothing can change halfway through.
+- The colours and fonts are those of the Windows version rather than of the desktop, so that Aptus looks the same everywhere.  Icons come from the desktop.  If Qt does not know the desktop's icons, as on Xfce without an extra package, Aptus asks the desktop for the name of its theme.
+- The program is built on Debian 12.  It works there and on anything newer, but not on older systems.
+- Folders on screen are watched one at a time through Linux's `inotify`, which, unlike on Windows, does not stop anyone renaming them or removing a drive.  Network drives are checked regularly instead, as on Windows.
+
 ## 2. Structure
 
 - **`aptus-core`**: tabs, history, locking, tree state, sorting, grouping, path completion, menu definitions, configuration and translations.  It has no Windows code, so its tests run on Linux.
 - **`aptus-win`**: the windows, controls and menus, and everything that calls Windows.  It contains as little logic as possible.  All disk access is in its `io` module.
+- **`aptus-linux`**: the same for Linux, in Rust (`src`) and C++ (`qt`).
 - **File operation mode**: the same executable again, started for each copy, move or deletion (section 5).
 - **Helper mode**: the same executable started with a hidden option, so there is still only one file to copy.  Third-party shell extensions are loaded only here.
 
-The first plan had a third crate, `aptus-platform`, with interfaces for the disk and a fake implementation that could simulate slow and failing drives.  Instead, the decisions about such drives are in the core's `listings` module, which is told what happened rather than calling anything.  Tests can therefore play the part of a failing drive directly, without interfaces that would have only one real user.  If a Linux front end needs shared interfaces, they can be added then.
+The first plan had a third crate, `aptus-platform`, with interfaces for the disk and a fake implementation that could simulate slow and failing drives.  Instead, the decisions about such drives are in the core's `listings` module, which is told what happened rather than calling anything.  Tests can therefore play the part of a failing drive directly, without interfaces that would have only one real user.  The Linux front end needed none either.
 
 Aptus and its helper exchange single lines of text through the helper's standard input and output.  Named pipes and COM were the alternatives, but plain pipes need no names or registration, and close by themselves if either side ends, so a failure is noticed immediately.  The helper ends itself on any fault, and is replaced if it takes more than 10 seconds to show a menu.
 
@@ -326,6 +345,6 @@ Each is one or more pull requests, linked to an issue.
 | **M2 File operations** | Copy, move, delete, rename, New Folder, New Text File, drag and drop, Undo, status bar | It can replace Tablacus for basic use |
 | **M3 Menus** | All right-click menus, customisation, "Show more options", external command check | The menu requirements are complete |
 | **M4 Refinement** | Split view, locked and renamed tabs, Favourites, pinned folders, large icons, grouping, path completion, address bar commands, dark mode, then phone browsing, overlays and the filter box | All the requirements are met |
-| **M5 Linux** | Choose a toolkit and build the front end on the existing core | To be decided |
+| **M5 Linux** | Tabs, tree, details view, saved state, file operations with the wastebasket and Undo, and the main menu items for other programs, using Qt 6 | It can be used daily on Linux |
 
-M0 is complete.  The code for M1 to M4 is written, but has only been tested under Wine.  Wine lacks the newer of Windows' two interfaces for file operations, and has no real phones or overlay extensions, so those parts need particular attention on a Windows PC.
+M0 to M4 are complete.  M5 is being written in four parts: the shared core, browsing, changing files, and menus with other programs.  Browsing works.
