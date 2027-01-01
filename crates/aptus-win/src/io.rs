@@ -22,6 +22,7 @@ use windows::Win32::System::Diagnostics::Debug::{
     SetThreadErrorMode, SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX,
 };
 
+use crate::address::Found;
 use crate::external::{self, Handlers, SettingsNews};
 use crate::shell::{self, Drive};
 use crate::win::Mailbox;
@@ -40,6 +41,18 @@ pub enum Job {
     },
     /// Find what can open a type of file, given its extension with the dot.
     FindHandlers(String),
+    /// Find out what the text in the address box is.
+    Look {
+        typed: String,
+        folder: Location,
+        /// The drive or share that may have to be waited for.
+        root: String,
+    },
+    /// Read a folder to complete a name in the address box.
+    Complete {
+        typed: String,
+        folder: Location,
+    },
     Save {
         path: PathBuf,
         text: String,
@@ -72,6 +85,14 @@ pub enum Reply {
         extension: String,
         handlers: Handlers,
     },
+    Looked {
+        typed: String,
+        found: Found,
+    },
+    Completing {
+        typed: String,
+        entries: Vec<Entry>,
+    },
     Saved(io::Result<()>),
 }
 
@@ -92,6 +113,9 @@ impl Io {
         // Icons and saving are kept apart so that they never delay a folder.
         let thread = match &job {
             Job::Read(location) | Job::FindNearest(location) => location.root(),
+            // Typing must work even while a drive is busy with other things.
+            Job::Look { root, .. } => format!("address {root}"),
+            Job::Complete { folder, .. } => format!("address {}", folder.root()),
             Job::Icon(path) => format!("icons {}", Location::path(path).root()),
             Job::ReadSettings { .. } => "programs".to_string(),
             Job::FindHandlers(_) => "handlers".to_string(),
@@ -149,6 +173,14 @@ fn perform(job: Job) -> Option<Reply> {
         Job::FindHandlers(extension) => {
             let handlers = external::handlers_for(&extension);
             Some(Reply::Handlers { extension, handlers })
+        }
+        Job::Look { typed, folder, .. } => {
+            let found = crate::address::look(&typed, &folder);
+            Some(Reply::Looked { typed, found })
+        }
+        Job::Complete { typed, folder } => {
+            let entries = read_folder(&folder).unwrap_or_default();
+            Some(Reply::Completing { typed, entries })
         }
         Job::Save { path, text } => save(&path, &text, false).map(Reply::Saved),
     }

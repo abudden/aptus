@@ -8,6 +8,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod address;
 mod app;
 #[cfg(windows)]
 mod chrome;

@@ -36,6 +36,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::SetWindowSubclass;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::address::Pending;
 use crate::chrome::Chrome;
 use crate::drag::{self, Dragging};
 use crate::external::External;
@@ -65,6 +66,7 @@ const SAVE_TIMER: usize = 2;
 pub const TEST_TIMER: usize = 3;
 const CHANGE_TIMER: usize = 4;
 const CHECK_TIMER: usize = 5;
+pub const ADDRESS_TIMER: usize = 6;
 
 /// How long to collect changes before reading the folders again.
 const CHANGE_DELAY_MS: u32 = 100;
@@ -127,6 +129,10 @@ pub struct App {
     pub bookmarks: RefCell<Bookmarks>,
     /// Something the user should know, shown in the status bar.
     pub message: RefCell<Option<String>>,
+    /// Whether that is a problem, rather than just information.
+    pub is_warning: Cell<bool>,
+    /// Text from the address box that is being looked up.
+    pub pending_address: RefCell<Option<Pending>>,
     /// Where the last right-click menu appeared.
     pub menu_position: Cell<POINT>,
     /// The folder in the tree whose menu is open.
@@ -235,6 +241,8 @@ impl App {
             layout: RefCell::new(state.layout),
             bookmarks: RefCell::new(state.bookmarks),
             message: RefCell::new(None),
+            is_warning: Cell::new(false),
+            pending_address: RefCell::default(),
             menu_position: Cell::default(),
             menu_target: RefCell::default(),
             menu_folder: RefCell::default(),
@@ -755,6 +763,8 @@ impl App {
             }
             Reply::Settings(news) => self.settings_were_read(news),
             Reply::Handlers { extension, handlers } => self.handlers_found(extension, handlers),
+            Reply::Looked { typed, found } => self.address_was_looked_up(&typed, found),
+            Reply::Completing { typed, entries } => self.address_was_completed(&typed, &entries),
             Reply::Saved(Ok(())) => {}
             Reply::Saved(Err(error)) => {
                 let reason = error.to_string();
@@ -999,22 +1009,6 @@ impl App {
         });
     }
 
-    /// Goes to whatever was typed in the address box.
-    pub fn open_typed_address(&self) {
-        let text = win::text_of_control(self.address.get());
-        let this_pc = self.translations.get(Text::PlaceThisPc);
-        let location = if text.trim().eq_ignore_ascii_case(this_pc) {
-            Some(Location::ThisPc)
-        } else {
-            typed_location(&text)
-        };
-        match location {
-            Some(location) => self.navigate(location),
-            None => self.show_address(),
-        }
-        self.focus_list();
-    }
-
     /// Opens folders and files: folders in Aptus, files in their own program.
     pub fn open_items(&self, items: Vec<(Location, Entry)>) {
         let (folders, files): (Vec<_>, Vec<_>) =
@@ -1041,7 +1035,7 @@ impl App {
 
     /// Opens a file in the helper, because the program that handles it may
     /// involve someone else's extension.
-    fn open_with_helper(&self, location: &Location) {
+    pub fn open_with_helper(&self, location: &Location) {
         if let Some(path) = location.as_path() {
             self.ask_helper(&Request::Open { path: path.to_string() });
         }
@@ -1068,8 +1062,16 @@ impl App {
 
     // ----- Messages to the user -----
 
-    /// Shows a message in the status bar until the user does something else.
+    /// Shows information in the status bar until the user does something else.
+    pub fn mention(&self, message: String) {
+        self.is_warning.set(false);
+        self.message.replace(Some(message));
+        self.repaint_chrome();
+    }
+
+    /// Does the same for a problem, in a colour that stands out.
     pub fn tell(&self, message: String) {
+        self.is_warning.set(true);
         self.message.replace(Some(message));
         self.repaint_chrome();
     }
@@ -1574,6 +1576,7 @@ unsafe extern "system" fn window_procedure(
             SAVE_TIMER => app.save_in_background(),
             CHANGE_TIMER => app.read_changes(),
             CHECK_TIMER => app.check_unwatched(),
+            ADDRESS_TIMER => app.stop_waiting_for_address(),
             TEST_TIMER => crate::self_test::tick(app),
             _ => {}
         },

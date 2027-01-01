@@ -29,6 +29,45 @@ pub struct Menus {
     pub background: Option<Vec<String>>,
 }
 
+/// What runs the commands typed in the address box.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Shell {
+    program: Option<String>,
+    /// `{command}` stands for what was typed.
+    arguments: Option<Vec<String>>,
+}
+
+impl Shell {
+    pub fn program(&self) -> String {
+        self.program.clone().unwrap_or_else(|| "cmd.exe".to_string())
+    }
+
+    /// Whether it is Windows' own command interpreter, which has rules of its
+    /// own for quotation marks and network folders.
+    pub fn is_cmd(&self) -> bool {
+        let program = self.program().to_lowercase();
+        let name = program.rsplit(['\\', '/']).next().unwrap_or_default();
+        matches!(name, "cmd" | "cmd.exe")
+    }
+
+    pub fn arguments_for(&self, command: &str) -> Vec<String> {
+        // `/k` keeps the window open afterwards, so that the results can be
+        // read.  With `/s`, only the outer quotation marks are removed.
+        let usual = || ["/s", "/k", "\"{command}\""].map(str::to_string).to_vec();
+        let arguments = self.arguments.clone().unwrap_or_else(usual);
+        arguments.iter().map(|argument| argument.replace("{command}", command)).collect()
+    }
+
+    /// Whether the command would actually reach the program.
+    fn is_usable(&self) -> bool {
+        match &self.arguments {
+            Some(arguments) => arguments.iter().any(|argument| argument.contains("{command}")),
+            None => self.is_cmd(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -36,6 +75,7 @@ pub struct Settings {
     pub programs: BTreeMap<String, String>,
     pub menus: Menus,
     pub commands: BTreeMap<String, CustomCommand>,
+    pub shell: Shell,
 }
 
 /// Something wrong with the file.  Each part names what the user wrote.
@@ -45,6 +85,8 @@ pub enum Problem {
     Unreadable(String),
     UnknownProgram(String),
     UnknownItem(String),
+    /// The arguments of the shell do not say where the command goes.
+    ShellWithoutCommand,
 }
 
 impl Settings {
@@ -64,6 +106,9 @@ impl Settings {
                 (!menu::is_known_item(item)) && (!settings.commands.contains_key(item))
             });
             problems.extend(unknown.map(Problem::UnknownItem));
+        }
+        if !settings.shell.is_usable() {
+            problems.push(Problem::ShellWithoutCommand);
         }
         (settings, problems)
     }
@@ -142,6 +187,20 @@ mod tests {
             settings.commands["print-it"].arguments_for(r"C:\a", &paths),
             [r"/in=C:\a\{folder}", r"C:\a\{folder}", r"C:\a\b", r"C:\a"]
         );
+    }
+
+    #[test]
+    fn the_shell_can_be_changed() {
+        let (settings, _) = Settings::from_text("");
+        assert!(settings.shell.is_cmd());
+        assert_eq!(settings.shell.arguments_for("dir").join(" "), r#"/s /k "dir""#);
+        let text = "[shell]\nprogram = 'C:\\p\\pwsh.exe'\narguments = ['-Command', '{command}']";
+        let (settings, problems) = Settings::from_text(text);
+        assert_eq!(problems, []);
+        assert!(!settings.shell.is_cmd());
+        assert_eq!(settings.shell.arguments_for("ls -r"), ["-Command", "ls -r"]);
+        let (_, problems) = Settings::from_text("[shell]\nprogram = 'bash.exe'");
+        assert_eq!(problems, [Problem::ShellWithoutCommand]);
     }
 
     #[test]

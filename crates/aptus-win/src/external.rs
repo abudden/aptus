@@ -64,6 +64,8 @@ pub struct Handlers {
 pub struct Launch {
     pub program: String,
     pub arguments: Vec<String>,
+    /// Added after the arguments exactly as it is, without quotation marks.
+    pub raw: String,
     /// The folder to start in.
     pub folder: String,
     pub variables: Vec<(&'static str, &'static str)>,
@@ -245,6 +247,7 @@ fn start(launch: &Launch) -> std::io::Result<()> {
     }
     std::process::Command::new(&launch.program)
         .args(&launch.arguments)
+        .raw_arg(&launch.raw)
         .current_dir(&launch.folder)
         .envs(launch.variables.iter().copied())
         // Without this, programs without a window of their own would be hidden,
@@ -332,6 +335,9 @@ impl App {
                 Problem::UnknownProgram(name) => {
                     lines
                         .push(translations.format(Text::SettingsUnknownProgram, &[("name", name)]));
+                }
+                Problem::ShellWithoutCommand => {
+                    lines.push(translations.get(Text::SettingsShell).to_string());
                 }
                 Problem::UnknownItem(name) => {
                     lines.push(translations.format(Text::SettingsUnknownItem, &[("name", name)]));
@@ -469,7 +475,7 @@ impl App {
 
     /// Starts a program in the background, as Windows may need to check it for
     /// viruses first.
-    fn launch(&self, launch: Launch) {
+    pub fn launch(&self, launch: Launch) {
         self.launch_after(launch, || Ok(()));
     }
 
@@ -525,7 +531,7 @@ impl App {
                 if let Some((left, _)) = self.selected_places().first() {
                     self.external.left.replace(Some(left.clone()));
                     let name = self.short_name(left);
-                    self.tell(
+                    self.mention(
                         self.translations.format(Text::StatusLeftSelected, &[("name", &name)]),
                     );
                 }

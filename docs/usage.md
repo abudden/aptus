@@ -40,6 +40,15 @@ The Favourites menu lists folders in the order you added them.  Ctrl+D adds the 
 
 - **Large icons**, in the View menu, shows bigger icons with names below.  Aptus only ever changes the view when you ask.  It applies to one side of one tab until you change it back, and new tabs always start with details.  Files cannot be grouped while shown as icons.
 
+## The address box
+
+Press Alt+D or Ctrl+E to type in it, and Escape to leave it.
+
+- A **path** can use `\` or `/`, and can be relative to the current folder, such as `..\other`.  A path to a document opens it.
+- **Tab** completes as much of a name as it can, and adds the separator if only one folder matches.  If there is a choice, the status bar lists the possibilities.  Files are only offered if no folder matches.
+- Anything else is run as a **command** in the current folder.  Put `>` first to run a command that has the same name as a file or folder.  Programs with their own windows start directly.  Others run in a `cmd.exe` window, which stays open to show the results.
+- `cmd.exe` cannot work in folders starting with `\\server`, so there Aptus explains this instead of running the command.  Another shell can be chosen in the [settings](files.md#aptustoml).
+
 ## Two folders side by side
 
 F8 splits the tab, so that each side has its own tree and list.  The path above each side shows where it is.  The highlighted side is the active one: the toolbar, address box, menus and shortcuts all act on it.  Click a side to make it active, or press F6 to change sides.  F8 again keeps only the active side.
@@ -97,6 +106,7 @@ Folders on local disks update almost at once.  Network drives, and drives that c
 | F9 | Show or hide the directory tree |
 | Ctrl+D | Add the current folder to Favourites, or remove it |
 | Alt+D or Ctrl+E | Edit address |
+| Tab, in the address box | Complete the name being typed |
 | Enter | Open |
 | Ctrl+Enter | Open in new tab |
 | Ctrl+X, Ctrl+C, Ctrl+V | Cut, copy, paste |

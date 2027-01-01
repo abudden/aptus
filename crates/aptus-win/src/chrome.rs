@@ -567,7 +567,8 @@ impl App {
             }
         }
         if let Some(message) = self.message.borrow().as_ref() {
-            write(message, theme.colours.pin);
+            let colours = &theme.colours;
+            write(message, if self.is_warning.get() { colours.pin } else { colours.text });
         }
     }
 

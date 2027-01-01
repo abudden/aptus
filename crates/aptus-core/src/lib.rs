@@ -3,6 +3,7 @@
 //! Nothing in this crate may depend on Windows, so that all of it can be
 //! tested on Linux and reused by a future Linux front end.
 
+pub mod address;
 pub mod archive;
 pub mod bookmarks;
 pub mod command;
